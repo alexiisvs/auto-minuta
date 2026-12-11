@@ -1,7 +1,7 @@
 import asyncio
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Depends, Response, WebSocket, WebSocketDisconnect, status
 
 from src.audio.dependencies import get_audio_source
 from src.audio.sources.base import AudioSource
@@ -21,6 +21,7 @@ from src.transcriptions.schemas import (
     TranscriptionSummary,
 )
 from src.transcriptions.service import StreamItem
+from src.transcriptions.utils import export_filename, to_markdown
 from src.whisper.dependencies import TranscriberDep
 
 router = APIRouter()
@@ -103,6 +104,24 @@ async def stop_transcription(
     transcription: OwnedTranscription, service: TranscriptionServiceDep
 ) -> Transcription:
     return await service.stop(transcription)
+
+
+@router.get(
+    "/{transcription_id}/export",
+    response_class=Response,
+    summary="Descargar en Markdown",
+    description="Devuelve la transcripción como archivo .md para descargar.",
+    responses={
+        status.HTTP_200_OK: {"content": {"text/markdown": {}}},
+        **NOT_FOUND,
+    },
+)
+async def export_transcription(transcription: OwnedTranscription) -> Response:
+    return Response(
+        content=to_markdown(transcription),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{export_filename(transcription)}"'},
+    )
 
 
 @router.websocket("/{transcription_id}/stream")
