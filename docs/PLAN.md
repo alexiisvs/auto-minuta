@@ -31,7 +31,7 @@ usuarios y login, resúmenes y chat con un LLM, Electron, soporte para Firefox.
 |---|---|---|
 | Arquitectura | Frontend (React) + Backend (FastAPI), cliente-servidor | Separación clara; el backend se reutiliza en web y Electron |
 | Motor de transcripción | `faster-whisper` (SYSTRAN, MIT) | Mismos modelos que Whisper de OpenAI, ~4× más rápido en CPU |
-| Modelo por defecto | `small`, `language="es"`, VAD activado | Buen equilibrio precisión/velocidad en CPU (Ryzen 5 3500U) |
+| Modelo por defecto | `small`, `language="es"`, VAD activado, `beam_size=1` | Buen equilibrio precisión/velocidad en CPU (Ryzen 5 3500U) |
 | Dispositivo | `WHISPER_DEVICE=auto`: CUDA + `float16` si hay GPU NVIDIA, si no CPU + `int8` | Aprovecha la GPU sin configurar nada; AMD no está soportado |
 | Captura de audio | Fuente intercambiable (`AudioSource`). V1: `LocalAudioSource` con `soundcard` | Permite agregar el modo `browser` y Electron sin reescribir el pipeline |
 | Formato de audio interno | PCM float32, mono, 16 kHz | Lo que espera Whisper |
@@ -76,25 +76,32 @@ backend/
 │   │   │   └── local.py          # LocalAudioSource: loopback de Windows + micrófono
 │   │   ├── config.py             # AudioConfig: SAMPLE_RATE, OUTPUT_DEVICE, INPUT_DEVICE, CAPTURE_MODE
 │   │   ├── constants.py          # AudioCaptureMode (StrEnum): local / browser
+│   │   ├── dependencies.py       # get_audio_source según AUDIO_CAPTURE_MODE
 │   │   ├── exceptions.py         # AudioDeviceNotFound, AudioCaptureError
 │   │   └── utils.py              # a mono, remuestreo a 16 kHz, mezcla con recorte
 │   ├── whisper/
-│   │   ├── client.py             # WhisperClient: carga el modelo, detecta CUDA/CPU, transcribe(pcm)
-│   │   └── config.py             # WhisperConfig: MODEL, DEVICE, COMPUTE_TYPE, LANGUAGE, BEAM_SIZE
+│   │   ├── client.py             # WhisperClient + protocolo Transcriber: carga el modelo, detecta CUDA/CPU
+│   │   ├── config.py             # WhisperConfig: MODEL, DEVICE, COMPUTE_TYPE, LANGUAGE, BEAM_SIZE
+│   │   └── dependencies.py       # TranscriberDep (el modelo vive en app.state)
 │   ├── transcriptions/
 │   │   ├── router.py             # endpoints REST + WebSocket
 │   │   ├── schemas.py            # Transcription, TranscriptionSegment, respuestas, mensajes WS
-│   │   ├── service.py            # guardar / leer / listar (hoy JSON, mañana BD)
+│   │   ├── service.py            # lógica de negocio: grabación activa, estados, mensajes en vivo
+│   │   ├── storage.py            # dónde se guardan los datos (hoy JSON; al migrar a BD se reemplaza)
 │   │   ├── pipeline.py           # motor en vivo: AudioSource → buffer → Whisper → segmentos
 │   │   ├── dependencies.py       # valid_transcription_id, valid_owned_transcription
 │   │   ├── constants.py          # TranscriptionStatus (StrEnum): recording / paused / stopped
 │   │   ├── config.py             # CHUNK_SECONDS, DATA_DIR
 │   │   ├── exceptions.py         # TranscriptionNotFound, InvalidTranscriptionState, RecordingInProgress
-│   │   └── utils.py              # to_markdown(transcription)
+│   │   └── utils.py              # find_quiet_cut (corte en pausas), to_markdown, export_filename
 │   ├── auth/
+│   │   ├── constants.py          # LOCAL_USER_ID
 │   │   ├── dependencies.py       # get_current_user → hoy siempre el usuario "local"
 │   │   └── schemas.py            # User
 │   ├── api.py                    # APIRouter("/api/v1") que monta todos los routers
+│   ├── router.py                 # GET /config (configuración pública, global)
+│   ├── schemas.py                # AppConfigResponse
+│   ├── dependencies.py           # valid_websocket_origin
 │   ├── config.py                 # Config global: ENVIRONMENT, HOST, PORT, CORS_ORIGINS
 │   ├── constants.py              # Environment (StrEnum)
 │   ├── exceptions.py             # excepciones base + handlers (mensajes limpios)
@@ -129,7 +136,8 @@ frontend/src/
 │   └── routes/
 │       └── recorder.tsx          # única página en V1
 ├── components/
-│   ├── ui/button.tsx
+│   ├── ui/button.tsx, ui/alert.tsx
+│   ├── errors/error-boundary.tsx
 │   └── layouts/main-layout.tsx
 ├── config/
 │   └── env.ts                    # VITE_API_URL (solo valores públicos)
@@ -141,16 +149,18 @@ frontend/src/
 │       │   ├── pause-transcription.ts
 │       │   ├── resume-transcription.ts
 │       │   ├── stop-transcription.ts
-│       │   ├── get-transcription.ts
+│       │   ├── get-transcriptions.ts    # historial: retoma la grabación activa al recargar
 │       │   └── export-transcription.ts
 │       ├── components/
 │       │   ├── recorder-controls.tsx    # Grabar / Pausar-Reanudar / Finalizar
 │       │   ├── transcript-panel.tsx     # texto en vivo con autoscroll
 │       │   ├── status-badge.tsx         # indicador "Grabando" bien visible
-│       │   └── download-button.tsx      # descarga .md
+│       │   ├── download-button.tsx      # descarga .md
+│       │   └── transcription-recorder.tsx  # compone todo lo anterior
 │       ├── hooks/
 │       │   └── use-transcript-stream.ts # WebSocket
-│       └── types/index.ts
+│       ├── types/index.ts
+│       └── utils/format-timestamp.ts
 ├── lib/
 │   ├── api-client.ts             # axios con baseURL y manejo de errores
 │   └── react-query.ts
@@ -158,8 +168,9 @@ frontend/src/
 ```
 
 Stack: Vite + React + TypeScript (strict) + Tailwind + TanStack Query + react-router + axios.
-Archivos en `kebab-case`, imports con `@/`. ESLint con `import/no-restricted-paths` para el flujo
-`shared → features → app`. Sin Zustand, MSW, Storybook ni Playwright en V1.
+Archivos en `kebab-case`, imports con `@/`. Linter: **oxlint** (el que trae hoy la plantilla de Vite,
+ya que typescript-eslint aún no soporta TypeScript 7) con `no-restricted-imports` para el flujo
+`shared → features → app` y para impedir imports entre features (ver `.oxlintrc.json`). Sin Zustand, MSW, Storybook ni Playwright en V1.
 
 ---
 
@@ -299,18 +310,18 @@ Validación al arrancar: si `ENVIRONMENT=production` y `AUDIO_CAPTURE_MODE=local
 ## 8. Seguridad
 
 **Desde la V1**
-- [ ] `.env` en `.gitignore`; al repositorio solo se sube `.env.example` con valores de ejemplo.
-- [ ] Configuración leída con `pydantic-settings`; nada de valores sensibles escritos en el código.
-- [ ] Frontend sin secretos (todo `VITE_*` es público).
-- [ ] Backend escuchando solo en `127.0.0.1`.
-- [ ] CORS restringido a los orígenes del front, nunca `*`.
-- [ ] El WebSocket valida el encabezado `Origin` contra `CORS_ORIGINS`, porque CORS no protege WebSockets.
-- [ ] `/docs` y `/openapi.json` solo con `ENVIRONMENT` en `local` o `staging`.
-- [ ] Respuestas de error limpias: sin trazas ni rutas internas.
-- [ ] IDs UUID y validación de pertenencia (`valid_owned_transcription`).
-- [ ] `data/` en `.gitignore`; las transcripciones nunca salen del PC.
-- [ ] Indicador visible de "Grabando" en la interfaz.
-- [ ] Dependencias con versión fijada en `requirements/*.txt` y `package-lock.json`.
+- [x] `.env` en `.gitignore`; al repositorio solo se sube `.env.example` con valores de ejemplo.
+- [x] Configuración leída con `pydantic-settings`; nada de valores sensibles escritos en el código.
+- [x] Frontend sin secretos (todo `VITE_*` es público).
+- [x] Backend escuchando solo en `127.0.0.1`.
+- [x] CORS restringido a los orígenes del front, nunca `*`.
+- [x] El WebSocket valida el encabezado `Origin` contra `CORS_ORIGINS`, porque CORS no protege WebSockets.
+- [x] `/docs` y `/openapi.json` solo con `ENVIRONMENT` en `local` o `staging`.
+- [x] Respuestas de error limpias: sin trazas ni rutas internas.
+- [x] IDs UUID y validación de pertenencia (`valid_owned_transcription`).
+- [x] `data/` en `.gitignore`; las transcripciones nunca salen del PC.
+- [x] Indicador visible de "Grabando" en la interfaz.
+- [x] Dependencias con versión fijada en `requirements/*.txt` y `package-lock.json`.
 
 **Cuando haya usuarios y despliegue** (roadmap)
 JWT con PyJWT en cookies `HttpOnly` + `Secure` + `SameSite`, contraseñas con argon2,
@@ -325,81 +336,81 @@ límite de intentos de login, HTTPS y `wss://`, `pip-audit` y `npm audit` en CI.
 Cada fase termina con algo verificable y su propio commit.
 
 ### Fase 0 — Base del repositorio
-- [ ] `.gitignore` (Python, Node, `.env`, `.venv/`, `node_modules/`, `backend/data/`, `*.wav`).
-- [ ] `README.md` con descripción, requisitos y cómo correr (se completa en la Fase 7).
-- [ ] Este `docs/PLAN.md`.
+- [x] `.gitignore` (Python, Node, `.env`, `.venv/`, `node_modules/`, `backend/data/`, `*.wav`).
+- [x] `README.md` con descripción, requisitos y cómo correr (se completa en la Fase 7).
+- [x] Este `docs/PLAN.md`.
 
 **Listo cuando:** el repo tiene la base y `git status` no muestra archivos sensibles.
 
 ### Fase 1 — Esqueleto del backend
-- [ ] `python -m venv .venv`; `requirements/base.txt` y `dev.txt` con versiones fijadas.
-- [ ] `src/config.py`, `constants.py`, `models.py` (`CustomModel`), `exceptions.py`.
-- [ ] `src/main.py` (lifespan vacío, CORS, `/docs` según el entorno) y `src/api.py`.
-- [ ] `GET /api/v1/config`.
-- [ ] `pyproject.toml` con ruff y pytest; `tests/conftest.py` con cliente async.
-- [ ] Test de `/config`.
+- [x] `python -m venv .venv`; `requirements/base.txt` y `dev.txt` con versiones fijadas.
+- [x] `src/config.py`, `constants.py`, `models.py` (`CustomModel`), `exceptions.py`.
+- [x] `src/main.py` (lifespan vacío, CORS, `/docs` según el entorno) y `src/api.py`.
+- [x] `GET /api/v1/config`.
+- [x] `pyproject.toml` con ruff y pytest; `tests/conftest.py` con cliente async.
+- [x] Test de `/config`.
 
 **Listo cuando:** `uvicorn src.main:app --host 127.0.0.1` arranca, `/api/v1/config` responde,
 y `pytest` y `ruff check` pasan.
 
 ### Fase 2 — Whisper
-- [ ] `src/whisper/config.py` y `client.py` (detección CUDA/CPU, `transcribe(pcm) -> list[segment]`).
-- [ ] Carga del modelo en el `lifespan`.
-- [ ] `scripts/transcribe_file.py`.
+- [x] `src/whisper/config.py` y `client.py` (detección CUDA/CPU, `transcribe(pcm) -> list[segment]`).
+- [x] Carga del modelo en el `lifespan`.
+- [x] `scripts/transcribe_file.py`.
 
 **Listo cuando:** el script transcribe un `.wav` en español correctamente y el log muestra el dispositivo usado.
 
 ### Fase 3 — Captura de audio local
-- [ ] `src/audio/sources/base.py` (interfaz `AudioSource`).
-- [ ] `src/audio/sources/local.py` con `soundcard`: un hilo para el loopback, otro para el micrófono,
+- [x] `src/audio/sources/base.py` (interfaz `AudioSource`).
+- [x] `src/audio/sources/local.py` con `soundcard`: un hilo para el loopback, otro para el micrófono,
       mezcla en `utils.py`.
-- [ ] Manejo del silencio en el loopback: WASAPI no entrega muestras cuando nada suena,
+- [x] Manejo del silencio en el loopback: WASAPI no entrega muestras cuando nada suena,
       así que se rellena con ceros para no desalinear la mezcla.
-- [ ] `scripts/record_sample.py`.
-- [ ] Tests unitarios de `utils.py` (mezcla, remuestreo).
+- [x] `scripts/record_sample.py`.
+- [x] Tests unitarios de `utils.py` (mezcla, remuestreo).
 
 **Listo cuando:** con un video sonando en audífonos **y** hablando al micrófono, el `.wav` de 10 s
 contiene ambas cosas. Hay que probarlo también con parlantes.
 
 ### Fase 4 — Dominio `transcriptions`
-- [ ] `auth/dependencies.py` (`get_current_user` → usuario `local`) y `auth/schemas.py`.
-- [ ] `constants.py`, `exceptions.py`, `schemas.py`, `config.py`.
-- [ ] `service.py`: crear, obtener, listar, agregar segmentos y finalizar, con escritura JSON atómica.
-- [ ] `pipeline.py`: hilo de transcripción, pausa/reanudar/finalizar, puente al event loop.
-- [ ] `dependencies.py`: `valid_owned_transcription`.
-- [ ] `router.py`: los endpoints de §4 más el WebSocket con validación de `Origin`.
-- [ ] `utils.py`: `to_markdown`.
-- [ ] Tests con un `FakeAudioSource` y un `FakeWhisperClient` inyectados por `dependency_overrides`
+- [x] `auth/dependencies.py` (`get_current_user` → usuario `local`) y `auth/schemas.py`.
+- [x] `constants.py`, `exceptions.py`, `schemas.py`, `config.py`.
+- [x] `service.py`: crear, obtener, listar, agregar segmentos y finalizar, con escritura JSON atómica.
+- [x] `pipeline.py`: hilo de transcripción, pausa/reanudar/finalizar, puente al event loop.
+- [x] `dependencies.py`: `valid_owned_transcription`.
+- [x] `router.py`: los endpoints de §4 más el WebSocket con validación de `Origin`.
+- [x] `utils.py`: `to_markdown` y `find_quiet_cut`.
+- [x] Tests con un `FakeAudioSource` y un `FakeWhisperClient` inyectados por `dependency_overrides`
       (sin micrófono ni modelo real): flujo completo, `409`, `404` y exportación.
 
 **Listo cuando:** desde `/docs` se puede crear, pausar, reanudar y finalizar una transcripción real,
 y el JSON y el `.md` quedan correctos. Los tests pasan.
 
 ### Fase 5 — Esqueleto del frontend
-- [ ] `npm create vite@latest frontend -- --template react-ts`.
-- [ ] Tailwind, TanStack Query, react-router, axios; alias `@/`; TypeScript strict.
-- [ ] ESLint con restricciones de imports (bulletproof).
-- [ ] `app/`, `config/env.ts`, `lib/api-client.ts`, `lib/react-query.ts`, `main-layout.tsx`, `ui/button.tsx`.
-- [ ] `.env.example`.
+- [x] `npm create vite@latest frontend -- --template react-ts`.
+- [x] Tailwind, TanStack Query, react-router, axios; alias `@/`; TypeScript strict.
+- [x] Linter con restricciones de imports (bulletproof), con oxlint en vez de ESLint.
+- [x] `app/`, `config/env.ts`, `lib/api-client.ts`, `lib/react-query.ts`, `main-layout.tsx`, `ui/button.tsx`.
+- [x] `.env.example`.
 
 **Listo cuando:** `npm run dev` muestra el layout vacío y `npm run lint` y `npm run build` pasan.
 
 ### Fase 6 — Feature `transcriptions` en el front
-- [ ] Tipos y llamadas en `api/` con sus hooks de React Query.
-- [ ] `use-transcript-stream.ts`: conexión, reconexión simple y cierre al finalizar.
-- [ ] `recorder-controls.tsx` con los estados correctos de los botones:
+- [x] Tipos y llamadas en `api/` con sus hooks de React Query.
+- [x] `use-transcript-stream.ts`: conexión, reconexión simple y cierre al finalizar.
+- [x] `recorder-controls.tsx` con los estados correctos de los botones:
       inactivo → [Grabar]; grabando → [Pausar] [Finalizar]; pausado → [Reanudar] [Finalizar].
-- [ ] `transcript-panel.tsx` con autoscroll; `status-badge.tsx`; `download-button.tsx`.
-- [ ] Mensajes de error visibles (backend apagado, dispositivo no encontrado, `409`).
+- [x] `transcript-panel.tsx` con autoscroll; `status-badge.tsx`; `download-button.tsx`.
+- [x] Mensajes de error visibles (backend apagado, dispositivo no encontrado, `409`).
 
 **Listo cuando:** desde el navegador se graba, se ve el texto en vivo, se pausa, se finaliza y se descarga el `.md`.
 
 ### Fase 7 — Prueba real y cierre
 - [ ] Llamada real de Teams o Meet de 10 minutos o más, con audífonos y con parlantes.
 - [ ] Medir el retraso y ajustar `TRANSCRIPTION_CHUNK_SECONDS` o el modelo si se acumula.
-- [ ] README completo: requisitos, instalación, cómo correr ambos lados, dónde se guardan los datos,
+- [x] README completo: requisitos, instalación, cómo correr ambos lados, dónde se guardan los datos,
       cómo borrar la caché del modelo y cómo activar la GPU NVIDIA.
-- [ ] Revisar la checklist de seguridad (§8).
+- [x] Revisar la checklist de seguridad (§8).
 
 **Listo cuando:** una llamada completa queda transcrita y descargada sin errores.
 
@@ -407,8 +418,8 @@ y el JSON y el `.md` quedan correctos. Los tests pasan.
 
 ## 10. Roadmap (después de la V1)
 
-1. **Mejor corte de bloques:** cortar en los silencios detectados por el VAD en vez de cada 5 s fijos,
-   para no partir palabras.
+1. ~~**Mejor corte de bloques**~~: hecho en la V1. Se corta en el punto más silencioso del último
+   1,5 s de cada bloque. Mejora posible: usar el VAD de Silero para detectar las pausas.
 2. **Selector de modelo** en la interfaz (`GET /config` ya expone el modelo actual).
 3. **Página de historial** (`app/routes/history.tsx`) usando `GET /transcriptions`.
 4. **Base de datos:** SQLAlchemy 2.0 async + Alembic. Cambian solo `service.py`, `database.py` y `*/models.py`.
@@ -431,7 +442,30 @@ y el JSON y el `.md` quedan correctos. Los tests pasan.
 | Loopback sin muestras durante el silencio | Rellenar con ceros (Fase 3) |
 | Teams usa un dispositivo de salida distinto al predeterminado | `AUDIO_OUTPUT_DEVICE` en el `.env` |
 | Alucinaciones de Whisper en el silencio ("Gracias por ver el video") | VAD activado y descartar segmentos con baja probabilidad de voz |
-| Bloques que cortan palabras | `initial_prompt` con el contexto previo; corte por VAD en el roadmap |
+| Bloques que cortan palabras | Corte en el punto más silencioso + `initial_prompt` con el contexto previo. En habla muy continua aún puede repetirse una palabra en el borde |
+
+---
+
+## 11.1 Estado y notas de implementación
+
+Fases 0 a 6 implementadas y verificadas. De la Fase 7 falta solo la prueba con una llamada real.
+
+- **Verificado:** captura del loopback reproduciendo audio por los parlantes; transcripción de
+  punta a punta en Chrome (grabar, pausar, reanudar, finalizar, descargar `.md`); WebSocket
+  rechaza orígenes ajenos; 38 tests del backend.
+- **Rendimiento medido** (Ryzen 5 3500U, `small`, CPU, `int8`): ~0,7 s de proceso por cada
+  segundo de audio. Alcanza para tiempo real, pero con poco margen.
+- **Desviaciones respecto del plan original:**
+  - `transcriptions/storage.py` separa *dónde* se guardan los datos de la lógica de negocio
+    (`service.py`). Al migrar a BD, se reemplaza `storage.py`.
+  - `GET /config` vive en `src/router.py` (es global, no de un dominio).
+  - `oxlint` en lugar de ESLint (ver §3.2).
+  - El front usa `get-transcriptions.ts` (lista) en vez de `get-transcription.ts`, para retomar
+    una grabación activa al recargar la página.
+  - El cliente de Whisper intenta primero el modelo en caché local, para no consultar
+    Hugging Face (que limita con `429`) en cada arranque.
+  - `scripts/transcribe_file.py` lee `.wav` con la librería estándar: `faster_whisper.decode_audio`
+    es incompatible con `av` 19.
 
 ---
 
