@@ -12,6 +12,9 @@ from src.audio.constants import AudioCaptureMode
 from src.config import settings
 from src.constants import Environment
 from src.exceptions import register_exception_handlers
+from src.transcriptions.config import transcription_settings
+from src.transcriptions.service import TranscriptionService
+from src.transcriptions.storage import JsonTranscriptionStore
 from src.whisper.client import WhisperClient
 from src.whisper.config import whisper_settings
 
@@ -35,7 +38,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     validate_settings()
     # Cargar el modelo es lento y bloqueante: se hace en un hilo para no congelar el arranque.
     app.state.transcriber = await asyncio.to_thread(WhisperClient, whisper_settings)
+
+    service = TranscriptionService(
+        store=JsonTranscriptionStore(transcription_settings.DATA_DIR),
+        chunk_seconds=transcription_settings.CHUNK_SECONDS,
+    )
+    await service.recover_interrupted()
+    app.state.transcription_service = service
+
     yield
+
+    await service.shutdown()  # si se apaga el servidor grabando, se guarda lo transcrito
 
 
 app_configs: dict = {"title": settings.APP_NAME, "version": settings.APP_VERSION}

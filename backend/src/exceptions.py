@@ -2,8 +2,16 @@ import logging
 
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
+
+
+class ErrorResponse(BaseModel):
+    """Forma de todas las respuestas de error (para la documentación de la API)."""
+
+    code: str
+    message: str
 
 
 class AppError(Exception):

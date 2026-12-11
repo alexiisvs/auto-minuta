@@ -1,0 +1,250 @@
+import asyncio
+import logging
+from collections import defaultdict
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+from src.audio.sources.base import AudioSource
+from src.auth.schemas import User
+from src.exceptions import AppError
+from src.transcriptions.constants import TranscriptionStatus
+from src.transcriptions.exceptions import InvalidTranscriptionState, RecordingInProgress
+from src.transcriptions.pipeline import TranscriptionPipeline
+from src.transcriptions.schemas import (
+    ErrorData,
+    ErrorMessage,
+    SegmentMessage,
+    StatusData,
+    StatusMessage,
+    Transcription,
+    TranscriptionSegment,
+)
+from src.transcriptions.storage import JsonTranscriptionStore
+from src.whisper.client import Transcriber, WhisperSegment
+
+logger = logging.getLogger(__name__)
+
+# Lo que recibe cada suscriptor del WebSocket. None indica que la transmisión terminó.
+StreamItem = dict | None
+
+
+class TranscriptionService:
+    """Lógica de negocio de las transcripciones.
+
+    Mantiene la grabación activa (solo una a la vez: un micrófono, un usuario), coordina el
+    pipeline, persiste los cambios y reparte los mensajes en vivo a los WebSockets suscritos.
+    Todos sus métodos corren en el event loop; el pipeline le habla mediante call_soon_threadsafe.
+    """
+
+    def __init__(self, store: JsonTranscriptionStore, chunk_seconds: float) -> None:
+        self._store = store
+        self._chunk_seconds = chunk_seconds
+        self._active: Transcription | None = None
+        self._pipeline: TranscriptionPipeline | None = None
+        self._subscribers: dict[UUID, set[asyncio.Queue[StreamItem]]] = defaultdict(set)
+        self._control_lock = asyncio.Lock()
+        self._save_lock = asyncio.Lock()
+        self._background_tasks: set[asyncio.Task] = set()
+
+    # --- Lectura ---
+
+    async def get(self, transcription_id: UUID) -> Transcription | None:
+        if self._active is not None and self._active.id == transcription_id:
+            return self._active
+        return await asyncio.to_thread(self._store.get, transcription_id)
+
+    async def list_for_user(self, user_id: str) -> list[Transcription]:
+        transcriptions = await asyncio.to_thread(self._store.list_all)
+        if self._active is not None:  # la versión en memoria es la más reciente
+            transcriptions = [t for t in transcriptions if t.id != self._active.id]
+            transcriptions.append(self._active)
+        owned = [t for t in transcriptions if t.user_id == user_id]
+        return sorted(owned, key=lambda t: t.started_at, reverse=True)
+
+    # --- Control de la grabación ---
+
+    async def start(
+        self, user: User, source: AudioSource, transcriber: Transcriber
+    ) -> Transcription:
+        async with self._control_lock:
+            if self._active is not None:
+                raise RecordingInProgress()
+
+            now = datetime.now(UTC)
+            transcription = Transcription(
+                id=uuid4(),
+                user_id=user.id,
+                title=f"Reunión {now.astimezone():%d-%m-%Y %H:%M}",
+                status=TranscriptionStatus.RECORDING,
+                language=transcriber.language,
+                model=transcriber.model_name,
+                started_at=now,
+            )
+            loop = asyncio.get_running_loop()
+            pipeline = TranscriptionPipeline(
+                source=source,
+                transcriber=transcriber,
+                chunk_seconds=self._chunk_seconds,
+                on_segments=lambda segments, processed: loop.call_soon_threadsafe(
+                    self._handle_segments, transcription.id, segments, processed
+                ),
+                on_error=lambda exc: loop.call_soon_threadsafe(
+                    self._handle_pipeline_error, transcription.id, exc
+                ),
+            )
+            await asyncio.to_thread(pipeline.start)  # abre los dispositivos de audio
+
+            self._active, self._pipeline = transcription, pipeline
+            await self._save(transcription)
+            logger.info("Grabación iniciada: %s", transcription.id)
+            return transcription
+
+    async def pause(self, transcription: Transcription) -> Transcription:
+        async with self._control_lock:
+            pipeline = self._require_active(transcription, TranscriptionStatus.RECORDING)
+            await asyncio.to_thread(pipeline.pause)
+            return await self._set_status(transcription, TranscriptionStatus.PAUSED)
+
+    async def resume(self, transcription: Transcription) -> Transcription:
+        async with self._control_lock:
+            pipeline = self._require_active(transcription, TranscriptionStatus.PAUSED)
+            await asyncio.to_thread(pipeline.resume)
+            return await self._set_status(transcription, TranscriptionStatus.RECORDING)
+
+    async def stop(self, transcription: Transcription) -> Transcription:
+        async with self._control_lock:
+            pipeline = self._require_active(
+                transcription, TranscriptionStatus.RECORDING, TranscriptionStatus.PAUSED
+            )
+            # Espera a que se transcriba lo que quedaba en el buffer (puede tardar unos segundos).
+            await asyncio.to_thread(pipeline.stop)
+            return await self._finalize(transcription)
+
+    async def recover_interrupted(self) -> None:
+        """Al arrancar, cierra las transcripciones que quedaron abiertas (p. ej. por un corte)."""
+        for transcription in await asyncio.to_thread(self._store.list_all):
+            if transcription.status != TranscriptionStatus.STOPPED:
+                transcription.status = TranscriptionStatus.STOPPED
+                transcription.ended_at = transcription.ended_at or datetime.now(UTC)
+                await self._save(transcription)
+
+    async def shutdown(self) -> None:
+        if self._active is not None:
+            await self.stop(self._active)
+
+    # --- Suscripciones del WebSocket ---
+
+    def subscribe(
+        self, transcription: Transcription
+    ) -> tuple[list[TranscriptionSegment], TranscriptionStatus, asyncio.Queue[StreamItem] | None]:
+        """Devuelve los segmentos actuales, el estado y una cola para lo que llegue después.
+
+        Si la transcripción ya terminó no hay cola. Es síncrono a propósito: entre la foto de
+        los segmentos y la suscripción no puede colarse ningún segmento nuevo.
+        """
+        current = self._active if self._is_active(transcription.id) else transcription
+        segments = list(current.segments)
+        if current.status == TranscriptionStatus.STOPPED:
+            return segments, current.status, None
+        queue: asyncio.Queue[StreamItem] = asyncio.Queue()
+        self._subscribers[current.id].add(queue)
+        return segments, current.status, queue
+
+    def unsubscribe(self, transcription_id: UUID, queue: asyncio.Queue[StreamItem]) -> None:
+        self._subscribers[transcription_id].discard(queue)
+        if not self._subscribers[transcription_id]:
+            del self._subscribers[transcription_id]
+
+    # --- Internos ---
+
+    def _is_active(self, transcription_id: UUID) -> bool:
+        return self._active is not None and self._active.id == transcription_id
+
+    def _require_active(
+        self, transcription: Transcription, *allowed: TranscriptionStatus
+    ) -> TranscriptionPipeline:
+        if (
+            not self._is_active(transcription.id)
+            or self._pipeline is None
+            or self._active.status not in allowed
+        ):
+            raise InvalidTranscriptionState()
+        return self._pipeline
+
+    async def _set_status(
+        self, transcription: Transcription, status: TranscriptionStatus
+    ) -> Transcription:
+        transcription.status = status
+        await self._save(transcription)
+        self._broadcast(transcription.id, StatusMessage(data=StatusData(status=status)))
+        return transcription
+
+    async def _finalize(self, transcription: Transcription) -> Transcription:
+        # Deja correr los segmentos finales que el pipeline encoló justo antes de terminar.
+        await asyncio.sleep(0)
+        transcription.status = TranscriptionStatus.STOPPED
+        transcription.ended_at = datetime.now(UTC)
+        self._active, self._pipeline = None, None
+        await self._save(transcription)
+        self._broadcast(
+            transcription.id, StatusMessage(data=StatusData(status=TranscriptionStatus.STOPPED))
+        )
+        self._close_stream(transcription.id)
+        logger.info("Grabación finalizada: %s", transcription.id)
+        return transcription
+
+    def _handle_segments(
+        self, transcription_id: UUID, segments: list[WhisperSegment], processed_seconds: float
+    ) -> None:
+        if not self._is_active(transcription_id):
+            return
+        transcription = self._active
+        for segment in segments:
+            stored = TranscriptionSegment(
+                id=uuid4(),
+                start_seconds=round(segment.start_seconds, 2),
+                end_seconds=round(segment.end_seconds, 2),
+                text=segment.text,
+            )
+            transcription.segments.append(stored)
+            self._broadcast(transcription_id, SegmentMessage(data=stored))
+        transcription.duration_seconds = round(processed_seconds, 2)
+        self._run_in_background(self._save(transcription))
+
+    def _handle_pipeline_error(self, transcription_id: UUID, exc: Exception) -> None:
+        if not self._is_active(transcription_id):
+            return
+        if isinstance(exc, AppError):
+            code, message = exc.code, exc.message
+        else:
+            code, message = "TRANSCRIPTION_ERROR", "Falló la transcripción."
+        logger.error("Error en la grabación %s: %r", transcription_id, exc)
+        self._broadcast(transcription_id, ErrorMessage(data=ErrorData(code=code, message=message)))
+        self._run_in_background(self._stop_after_error(transcription_id))
+
+    async def _stop_after_error(self, transcription_id: UUID) -> None:
+        async with self._control_lock:
+            if not self._is_active(transcription_id) or self._pipeline is None:
+                return
+            await asyncio.to_thread(self._pipeline.stop)
+            await self._finalize(self._active)
+
+    def _broadcast(self, transcription_id: UUID, message) -> None:
+        payload = message.model_dump(mode="json")
+        for queue in self._subscribers.get(transcription_id, ()):
+            queue.put_nowait(payload)
+
+    def _close_stream(self, transcription_id: UUID) -> None:
+        for queue in self._subscribers.get(transcription_id, ()):
+            queue.put_nowait(None)
+
+    async def _save(self, transcription: Transcription) -> None:
+        # La foto en JSON se toma en el event loop; solo la escritura a disco va a otro hilo.
+        payload = transcription.model_dump_json(indent=2)
+        async with self._save_lock:
+            await asyncio.to_thread(self._store.save, transcription.id, payload)
+
+    def _run_in_background(self, coroutine) -> None:
+        task = asyncio.create_task(coroutine)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)

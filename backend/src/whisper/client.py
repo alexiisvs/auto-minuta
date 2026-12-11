@@ -25,6 +25,7 @@ class Transcriber(Protocol):
 
     model_name: str
     device: str
+    language: str
 
     def transcribe(
         self, audio: np.ndarray, initial_prompt: str | None = None
