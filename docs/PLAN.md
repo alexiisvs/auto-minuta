@@ -1,0 +1,470 @@
+# auto-minuta — Plan de implementación
+
+App web local que graba el audio de una llamada (lo que suena en el PC + el micrófono),
+lo transcribe en tiempo real con Whisper y guarda cada transcripción para descargarla en Markdown.
+
+Este documento reúne las decisiones tomadas y el orden de trabajo. Cualquier persona o agente
+que retome el proyecto debe leerlo antes de escribir código.
+
+---
+
+## 1. Alcance
+
+### Versión 1 (este plan)
+- Botones **Grabar**, **Pausar / Reanudar** y **Finalizar**.
+- Captura **local**: el backend graba el audio del sistema (parlantes o audífonos, vía loopback de Windows)
+  y el micrófono, y los mezcla.
+- Transcripción en tiempo real con **faster-whisper**: modelo `small`, idioma `es`.
+- Panel que muestra el texto a medida que llega (WebSocket).
+- Cada transcripción se guarda como **JSON** y se puede descargar como **`.md`**.
+- Un solo usuario (local fijo). Sin login ni base de datos, pero con la estructura lista para ambos.
+
+### Fuera de alcance por ahora (ver §10, Roadmap)
+Modo `browser` (web publicada), selector de modelo, historial con página propia, base de datos,
+usuarios y login, resúmenes y chat con un LLM, Electron, soporte para Firefox.
+
+---
+
+## 2. Decisiones técnicas
+
+| Tema | Decisión | Motivo |
+|---|---|---|
+| Arquitectura | Frontend (React) + Backend (FastAPI), cliente-servidor | Separación clara; el backend se reutiliza en web y Electron |
+| Motor de transcripción | `faster-whisper` (SYSTRAN, MIT) | Mismos modelos que Whisper de OpenAI, ~4× más rápido en CPU |
+| Modelo por defecto | `small`, `language="es"`, VAD activado | Buen equilibrio precisión/velocidad en CPU (Ryzen 5 3500U) |
+| Dispositivo | `WHISPER_DEVICE=auto`: CUDA + `float16` si hay GPU NVIDIA, si no CPU + `int8` | Aprovecha la GPU sin configurar nada; AMD no está soportado |
+| Captura de audio | Fuente intercambiable (`AudioSource`). V1: `LocalAudioSource` con `soundcard` | Permite agregar el modo `browser` y Electron sin reescribir el pipeline |
+| Formato de audio interno | PCM float32, mono, 16 kHz | Lo que espera Whisper |
+| Tiempo real | Buffer de ~5 s → transcribir → enviar segmentos por WebSocket | Whisper no hace streaming nativo |
+| Persistencia V1 | Un `.json` por transcripción en `backend/data/transcriptions/` | Misma forma que las futuras tablas; cambio a BD aislado en `service.py` |
+| Exportación | `.md` generado desde el JSON | Legible, y sirve para los futuros resúmenes |
+| Modo de captura | `AUDIO_CAPTURE_MODE=local\|browser` en el `.env` del backend; el front lo consulta en `GET /config` | Una sola fuente de verdad, explícita |
+| Guía de backend | `fastapi-best-practices` (en `Proyectos/fastapi-best-practices`) | Estructura por dominio |
+| Guía de frontend | `bulletproof-react` (en `Proyectos/bulletproof-react`), versión liviana | Estructura por feature |
+| Navegador | Chrome (Firefox se deja para después) | |
+
+### Versiones
+- Python **3.13** (si alguna dependencia falla, usar 3.12 solo en este proyecto).
+- Node **26**.
+- Backend en un `venv` (`backend/.venv`); frontend con `node_modules` local. Nada se instala globalmente.
+- La primera ejecución descarga el modelo (~500 MB para `small`) a la caché de Hugging Face del usuario
+  (`%USERPROFILE%\.cache\huggingface`). Se documenta en el README por si se quiere borrar.
+
+---
+
+## 3. Estructura del repositorio
+
+```
+auto-minuta/
+├── backend/
+├── frontend/
+├── docs/
+│   └── PLAN.md
+├── README.md
+├── LICENSE
+└── .gitignore
+```
+
+### 3.1 Backend (`fastapi-best-practices`: por dominio)
+
+```
+backend/
+├── src/
+│   ├── audio/
+│   │   ├── sources/
+│   │   │   ├── base.py           # interfaz AudioSource (start / read / stop)
+│   │   │   └── local.py          # LocalAudioSource: loopback de Windows + micrófono
+│   │   ├── config.py             # AudioConfig: SAMPLE_RATE, OUTPUT_DEVICE, INPUT_DEVICE, CAPTURE_MODE
+│   │   ├── constants.py          # AudioCaptureMode (StrEnum): local / browser
+│   │   ├── exceptions.py         # AudioDeviceNotFound, AudioCaptureError
+│   │   └── utils.py              # a mono, remuestreo a 16 kHz, mezcla con recorte
+│   ├── whisper/
+│   │   ├── client.py             # WhisperClient: carga el modelo, detecta CUDA/CPU, transcribe(pcm)
+│   │   └── config.py             # WhisperConfig: MODEL, DEVICE, COMPUTE_TYPE, LANGUAGE, BEAM_SIZE
+│   ├── transcriptions/
+│   │   ├── router.py             # endpoints REST + WebSocket
+│   │   ├── schemas.py            # Transcription, TranscriptionSegment, respuestas, mensajes WS
+│   │   ├── service.py            # guardar / leer / listar (hoy JSON, mañana BD)
+│   │   ├── pipeline.py           # motor en vivo: AudioSource → buffer → Whisper → segmentos
+│   │   ├── dependencies.py       # valid_transcription_id, valid_owned_transcription
+│   │   ├── constants.py          # TranscriptionStatus (StrEnum): recording / paused / stopped
+│   │   ├── config.py             # CHUNK_SECONDS, DATA_DIR
+│   │   ├── exceptions.py         # TranscriptionNotFound, InvalidTranscriptionState, RecordingInProgress
+│   │   └── utils.py              # to_markdown(transcription)
+│   ├── auth/
+│   │   ├── dependencies.py       # get_current_user → hoy siempre el usuario "local"
+│   │   └── schemas.py            # User
+│   ├── api.py                    # APIRouter("/api/v1") que monta todos los routers
+│   ├── config.py                 # Config global: ENVIRONMENT, HOST, PORT, CORS_ORIGINS
+│   ├── constants.py              # Environment (StrEnum)
+│   ├── exceptions.py             # excepciones base + handlers (mensajes limpios)
+│   ├── models.py                 # CustomModel (base Pydantic, fechas con zona horaria)
+│   └── main.py                   # crea la app, lifespan (carga Whisper), CORS, monta api.py
+├── tests/
+│   ├── conftest.py               # cliente async (httpx + ASGITransport), fakes por dependency_overrides
+│   ├── audio/
+│   └── transcriptions/
+├── scripts/
+│   ├── record_sample.py          # graba 10 s con LocalAudioSource a un .wav (verificar captura)
+│   └── transcribe_file.py        # transcribe un .wav con WhisperClient (verificar Whisper)
+├── data/                         # en .gitignore
+├── requirements/
+│   ├── base.txt                  # fastapi, uvicorn[standard], pydantic-settings, faster-whisper, soundcard, numpy
+│   └── dev.txt                   # -r base.txt, pytest, pytest-asyncio, httpx, ruff
+├── .env.example
+└── pyproject.toml                # configuración de ruff y pytest
+```
+
+Para más adelante (no se crean ahora): `src/database.py`, `src/*/models.py` (SQLAlchemy 2.0 async),
+`alembic/`, `src/auth/{router,service,config}.py`, `src/llm/client.py`, `src/summaries/`, `src/chat/`.
+
+### 3.2 Frontend (`bulletproof-react`: por feature, versión liviana)
+
+```
+frontend/src/
+├── app/
+│   ├── app.tsx
+│   ├── provider.tsx              # QueryClientProvider (+ ErrorBoundary)
+│   ├── router.tsx                # react-router
+│   └── routes/
+│       └── recorder.tsx          # única página en V1
+├── components/
+│   ├── ui/button.tsx
+│   └── layouts/main-layout.tsx
+├── config/
+│   └── env.ts                    # VITE_API_URL (solo valores públicos)
+├── features/
+│   └── transcriptions/
+│       ├── api/
+│       │   ├── get-app-config.ts
+│       │   ├── create-transcription.ts
+│       │   ├── pause-transcription.ts
+│       │   ├── resume-transcription.ts
+│       │   ├── stop-transcription.ts
+│       │   ├── get-transcription.ts
+│       │   └── export-transcription.ts
+│       ├── components/
+│       │   ├── recorder-controls.tsx    # Grabar / Pausar-Reanudar / Finalizar
+│       │   ├── transcript-panel.tsx     # texto en vivo con autoscroll
+│       │   ├── status-badge.tsx         # indicador "Grabando" bien visible
+│       │   └── download-button.tsx      # descarga .md
+│       ├── hooks/
+│       │   └── use-transcript-stream.ts # WebSocket
+│       └── types/index.ts
+├── lib/
+│   ├── api-client.ts             # axios con baseURL y manejo de errores
+│   └── react-query.ts
+└── main.tsx
+```
+
+Stack: Vite + React + TypeScript (strict) + Tailwind + TanStack Query + react-router + axios.
+Archivos en `kebab-case`, imports con `@/`. ESLint con `import/no-restricted-paths` para el flujo
+`shared → features → app`. Sin Zustand, MSW, Storybook ni Playwright en V1.
+
+---
+
+## 4. API (`/api/v1`)
+
+| Método | Ruta | Respuesta | Descripción |
+|---|---|---|---|
+| `GET` | `/config` | `200` `{ audio_capture_mode, whisper_model, device }` | Configuración pública para el front |
+| `POST` | `/transcriptions` | `201` `Transcription` · `409` si ya hay una grabación activa | Crea la transcripción y empieza a grabar |
+| `GET` | `/transcriptions` | `200` `list[TranscriptionSummary]` | Historial del usuario (sin segmentos) |
+| `GET` | `/transcriptions/{transcription_id}` | `200` `Transcription` · `404` | Detalle con segmentos |
+| `POST` | `/transcriptions/{transcription_id}/pause` | `200` · `409` si no está grabando | Pausa |
+| `POST` | `/transcriptions/{transcription_id}/resume` | `200` · `409` si no está pausada | Reanuda |
+| `POST` | `/transcriptions/{transcription_id}/stop` | `200` · `409` si ya terminó | Procesa el buffer restante, finaliza y guarda |
+| `GET` | `/transcriptions/{transcription_id}/export` | `200` `text/markdown` (adjunto) | Descarga `.md` |
+| `WS` | `/transcriptions/{transcription_id}/stream` | mensajes JSON | Texto en vivo |
+
+Todas las rutas usan `CurrentUser` (de `auth.dependencies`) y `valid_owned_transcription`,
+que comprueba que la transcripción exista y pertenezca al usuario (si no, `404`).
+
+### Mensajes del WebSocket (servidor → cliente)
+```json
+{ "type": "segment", "data": { "start_seconds": 4.2, "end_seconds": 9.8, "text": "..." } }
+{ "type": "status",  "data": { "status": "paused" } }
+{ "type": "error",   "data": { "code": "AUDIO_DEVICE_NOT_FOUND", "message": "..." } }
+```
+Al conectarse, el servidor envía primero los segmentos que ya existían, para que el panel se
+recupere si se recarga la página.
+
+---
+
+## 5. Modelo de datos
+
+Ya con la forma de las futuras tablas (singular, `snake_case`, sufijo `_at`):
+
+```
+transcription
+  id              UUID
+  user_id         str            # "local" en V1
+  title           str            # "Reunión 11-12-2026 10:30"
+  status          recording | paused | stopped
+  language        str            # "es"
+  model           str            # "small"
+  started_at      datetime (UTC)
+  ended_at        datetime | null
+  duration_seconds float         # tiempo grabado sin contar pausas
+
+transcription_segment
+  id               UUID
+  transcription_id UUID
+  start_seconds    float
+  end_seconds      float
+  text             str
+```
+
+En V1 se guarda como `data/transcriptions/{id}.json` (la transcripción con su lista `segments`).
+La escritura es **atómica**: se escribe a un `.tmp` y se renombra, para no corromper el archivo
+si el proceso se corta.
+
+### Exportación Markdown
+```markdown
+# Reunión 11-12-2026 10:30
+
+- **Inicio:** 11-12-2026 10:30
+- **Duración:** 35 min
+- **Modelo:** small (es)
+
+---
+
+**[00:00]** Hola, ¿me escuchan?
+
+**[00:04]** Sí, perfecto, partamos.
+```
+
+---
+
+## 6. Pipeline en vivo
+
+```
+LocalAudioSource                     TranscriptionPipeline (hilo dedicado)            asyncio (FastAPI)
+┌──────────────────────┐   cola    ┌──────────────────────────────────┐   call_soon_   ┌───────────────────┐
+│ hilo loopback ─┐     │ ───────→  │ acumula ~CHUNK_SECONDS de audio  │  threadsafe    │ service: guarda   │
+│ hilo micrófono ┴ mix │  PCM 16k  │ whisper.transcribe(vad_filter)   │ ────────────→  │ broadcast a los   │
+└──────────────────────┘           │ ajusta tiempos con el offset     │                │ WebSockets        │
+                                   └──────────────────────────────────┘                └───────────────────┘
+```
+
+- **Solo una grabación activa a la vez** (un micrófono, un usuario): un segundo `POST` responde `409`.
+- **Concurrencia:** Whisper corre en un hilo dedicado, nunca en el event loop. CTranslate2 trabaja en C++
+  y libera el GIL, así que no bloquea FastAPI. La guía recomienda un worker aparte (Celery) para trabajo
+  de CPU; con un solo usuario local es innecesario, y la desviación queda anotada aquí a propósito.
+- **Continuidad:** el texto del bloque anterior se pasa como `initial_prompt` para que Whisper mantenga
+  el contexto entre bloques.
+- **Pausa:** se detiene la captura y se descarta lo que entre. El offset de tiempo no avanza.
+- **Finalizar:** se transcribe lo que quede en el buffer, se marca `stopped`, se guarda y se cierran los WebSockets.
+- **Carga del modelo:** una sola vez en el `lifespan` de FastAPI, compartido por toda la app.
+- **Detección de dispositivo:** `ctranslate2.get_cuda_device_count() > 0` → `cuda/float16`, si no `cpu/int8`.
+  Se registra en el log al arrancar y se expone en `GET /config`.
+
+---
+
+## 7. Configuración (`backend/.env.example`)
+
+```ini
+# --- General ---
+ENVIRONMENT=local                 # local | staging | production
+HOST=127.0.0.1                    # NUNCA 0.0.0.0 en local: expondría el micrófono a la red
+PORT=8000
+CORS_ORIGINS=["http://localhost:5173","http://127.0.0.1:5173"]
+
+# --- Audio ---
+AUDIO_CAPTURE_MODE=local          # local | browser (browser aún no implementado)
+AUDIO_OUTPUT_DEVICE=              # vacío = salida predeterminada de Windows
+AUDIO_INPUT_DEVICE=               # vacío = micrófono predeterminado
+
+# --- Whisper ---
+WHISPER_MODEL=small               # tiny | base | small | medium | large-v3 | turbo
+WHISPER_DEVICE=auto               # auto | cpu | cuda
+WHISPER_COMPUTE_TYPE=auto         # auto | int8 | float16 | ...
+WHISPER_LANGUAGE=es
+
+# --- Transcripciones ---
+TRANSCRIPTION_CHUNK_SECONDS=5
+TRANSCRIPTION_DATA_DIR=data/transcriptions
+```
+
+`frontend/.env.example`:
+```ini
+VITE_API_URL=http://127.0.0.1:8000/api/v1   # solo valores públicos: todo lo VITE_ queda visible en el navegador
+```
+
+Validación al arrancar: si `ENVIRONMENT=production` y `AUDIO_CAPTURE_MODE=local`, el backend
+**no arranca** y muestra un error claro.
+
+---
+
+## 8. Seguridad
+
+**Desde la V1**
+- [ ] `.env` en `.gitignore`; al repositorio solo se sube `.env.example` con valores de ejemplo.
+- [ ] Configuración leída con `pydantic-settings`; nada de valores sensibles escritos en el código.
+- [ ] Frontend sin secretos (todo `VITE_*` es público).
+- [ ] Backend escuchando solo en `127.0.0.1`.
+- [ ] CORS restringido a los orígenes del front, nunca `*`.
+- [ ] El WebSocket valida el encabezado `Origin` contra `CORS_ORIGINS`, porque CORS no protege WebSockets.
+- [ ] `/docs` y `/openapi.json` solo con `ENVIRONMENT` en `local` o `staging`.
+- [ ] Respuestas de error limpias: sin trazas ni rutas internas.
+- [ ] IDs UUID y validación de pertenencia (`valid_owned_transcription`).
+- [ ] `data/` en `.gitignore`; las transcripciones nunca salen del PC.
+- [ ] Indicador visible de "Grabando" en la interfaz.
+- [ ] Dependencias con versión fijada en `requirements/*.txt` y `package-lock.json`.
+
+**Cuando haya usuarios y despliegue** (roadmap)
+JWT con PyJWT en cookies `HttpOnly` + `Secure` + `SameSite`, contraseñas con argon2,
+límite de intentos de login, HTTPS y `wss://`, `pip-audit` y `npm audit` en CI.
+
+> Aviso: grabar llamadas puede requerir el consentimiento de los participantes según el país.
+
+---
+
+## 9. Fases de implementación
+
+Cada fase termina con algo verificable y su propio commit.
+
+### Fase 0 — Base del repositorio
+- [ ] `.gitignore` (Python, Node, `.env`, `.venv/`, `node_modules/`, `backend/data/`, `*.wav`).
+- [ ] `README.md` con descripción, requisitos y cómo correr (se completa en la Fase 7).
+- [ ] Este `docs/PLAN.md`.
+
+**Listo cuando:** el repo tiene la base y `git status` no muestra archivos sensibles.
+
+### Fase 1 — Esqueleto del backend
+- [ ] `python -m venv .venv`; `requirements/base.txt` y `dev.txt` con versiones fijadas.
+- [ ] `src/config.py`, `constants.py`, `models.py` (`CustomModel`), `exceptions.py`.
+- [ ] `src/main.py` (lifespan vacío, CORS, `/docs` según el entorno) y `src/api.py`.
+- [ ] `GET /api/v1/config`.
+- [ ] `pyproject.toml` con ruff y pytest; `tests/conftest.py` con cliente async.
+- [ ] Test de `/config`.
+
+**Listo cuando:** `uvicorn src.main:app --host 127.0.0.1` arranca, `/api/v1/config` responde,
+y `pytest` y `ruff check` pasan.
+
+### Fase 2 — Whisper
+- [ ] `src/whisper/config.py` y `client.py` (detección CUDA/CPU, `transcribe(pcm) -> list[segment]`).
+- [ ] Carga del modelo en el `lifespan`.
+- [ ] `scripts/transcribe_file.py`.
+
+**Listo cuando:** el script transcribe un `.wav` en español correctamente y el log muestra el dispositivo usado.
+
+### Fase 3 — Captura de audio local
+- [ ] `src/audio/sources/base.py` (interfaz `AudioSource`).
+- [ ] `src/audio/sources/local.py` con `soundcard`: un hilo para el loopback, otro para el micrófono,
+      mezcla en `utils.py`.
+- [ ] Manejo del silencio en el loopback: WASAPI no entrega muestras cuando nada suena,
+      así que se rellena con ceros para no desalinear la mezcla.
+- [ ] `scripts/record_sample.py`.
+- [ ] Tests unitarios de `utils.py` (mezcla, remuestreo).
+
+**Listo cuando:** con un video sonando en audífonos **y** hablando al micrófono, el `.wav` de 10 s
+contiene ambas cosas. Hay que probarlo también con parlantes.
+
+### Fase 4 — Dominio `transcriptions`
+- [ ] `auth/dependencies.py` (`get_current_user` → usuario `local`) y `auth/schemas.py`.
+- [ ] `constants.py`, `exceptions.py`, `schemas.py`, `config.py`.
+- [ ] `service.py`: crear, obtener, listar, agregar segmentos y finalizar, con escritura JSON atómica.
+- [ ] `pipeline.py`: hilo de transcripción, pausa/reanudar/finalizar, puente al event loop.
+- [ ] `dependencies.py`: `valid_owned_transcription`.
+- [ ] `router.py`: los endpoints de §4 más el WebSocket con validación de `Origin`.
+- [ ] `utils.py`: `to_markdown`.
+- [ ] Tests con un `FakeAudioSource` y un `FakeWhisperClient` inyectados por `dependency_overrides`
+      (sin micrófono ni modelo real): flujo completo, `409`, `404` y exportación.
+
+**Listo cuando:** desde `/docs` se puede crear, pausar, reanudar y finalizar una transcripción real,
+y el JSON y el `.md` quedan correctos. Los tests pasan.
+
+### Fase 5 — Esqueleto del frontend
+- [ ] `npm create vite@latest frontend -- --template react-ts`.
+- [ ] Tailwind, TanStack Query, react-router, axios; alias `@/`; TypeScript strict.
+- [ ] ESLint con restricciones de imports (bulletproof).
+- [ ] `app/`, `config/env.ts`, `lib/api-client.ts`, `lib/react-query.ts`, `main-layout.tsx`, `ui/button.tsx`.
+- [ ] `.env.example`.
+
+**Listo cuando:** `npm run dev` muestra el layout vacío y `npm run lint` y `npm run build` pasan.
+
+### Fase 6 — Feature `transcriptions` en el front
+- [ ] Tipos y llamadas en `api/` con sus hooks de React Query.
+- [ ] `use-transcript-stream.ts`: conexión, reconexión simple y cierre al finalizar.
+- [ ] `recorder-controls.tsx` con los estados correctos de los botones:
+      inactivo → [Grabar]; grabando → [Pausar] [Finalizar]; pausado → [Reanudar] [Finalizar].
+- [ ] `transcript-panel.tsx` con autoscroll; `status-badge.tsx`; `download-button.tsx`.
+- [ ] Mensajes de error visibles (backend apagado, dispositivo no encontrado, `409`).
+
+**Listo cuando:** desde el navegador se graba, se ve el texto en vivo, se pausa, se finaliza y se descarga el `.md`.
+
+### Fase 7 — Prueba real y cierre
+- [ ] Llamada real de Teams o Meet de 10 minutos o más, con audífonos y con parlantes.
+- [ ] Medir el retraso y ajustar `TRANSCRIPTION_CHUNK_SECONDS` o el modelo si se acumula.
+- [ ] README completo: requisitos, instalación, cómo correr ambos lados, dónde se guardan los datos,
+      cómo borrar la caché del modelo y cómo activar la GPU NVIDIA.
+- [ ] Revisar la checklist de seguridad (§8).
+
+**Listo cuando:** una llamada completa queda transcrita y descargada sin errores.
+
+---
+
+## 10. Roadmap (después de la V1)
+
+1. **Mejor corte de bloques:** cortar en los silencios detectados por el VAD en vez de cada 5 s fijos,
+   para no partir palabras.
+2. **Selector de modelo** en la interfaz (`GET /config` ya expone el modelo actual).
+3. **Página de historial** (`app/routes/history.tsx`) usando `GET /transcriptions`.
+4. **Base de datos:** SQLAlchemy 2.0 async + Alembic. Cambian solo `service.py`, `database.py` y `*/models.py`.
+5. **Usuarios y login:** dominio `auth` completo (JWT con PyJWT, argon2). `get_current_user` deja de
+   devolver el usuario fijo.
+6. **LLM local (Ollama):** dominios `llm/`, `summaries/` y `chat/` (resumen y preguntas sobre la transcripción).
+7. **Modo `browser`:** `BrowserAudioSource` + hook `use-browser-audio.ts` (`getUserMedia` + `getDisplayMedia`,
+   AudioWorklet → PCM 16 kHz → WebSocket).
+8. **Electron:** usa el modo `browser` con captura loopback sin diálogo.
+9. **Firefox.**
+
+---
+
+## 11. Riesgos conocidos
+
+| Riesgo | Mitigación |
+|---|---|
+| Alguna dependencia sin soporte para Python 3.13 | Crear el `venv` con Python 3.12 |
+| La CPU no alcanza el tiempo real con `small` | Bajar a `base`, o subir `CHUNK_SECONDS` |
+| Loopback sin muestras durante el silencio | Rellenar con ceros (Fase 3) |
+| Teams usa un dispositivo de salida distinto al predeterminado | `AUDIO_OUTPUT_DEVICE` en el `.env` |
+| Alucinaciones de Whisper en el silencio ("Gracias por ver el video") | VAD activado y descartar segmentos con baja probabilidad de voz |
+| Bloques que cortan palabras | `initial_prompt` con el contexto previo; corte por VAD en el roadmap |
+
+---
+
+## 12. Convención de commits
+
+[Conventional Commits](https://www.conventionalcommits.org/): el tipo en inglés y la descripción en español.
+
+```
+tipo(alcance): descripción en español
+```
+
+- **tipo**: `feat` (funcionalidad nueva), `fix` (corrección), `docs` (documentación), `test` (tests),
+  `refactor` (cambio sin alterar el comportamiento), `chore` (mantenimiento o configuración),
+  `build` (dependencias o build), `style` (formato), `perf` (rendimiento), `ci` (integración continua).
+- **alcance**: el dominio, carpeta o aspecto que se edita (`backend`, `whisper`, `audio`, `transcriptions`, `ui`…).
+- **descripción**: en presente ("agrega", no "agregado"), en minúscula, sin punto final, de 72 caracteres o menos.
+
+Cada fase se trabaja en su propia rama (`feat/fase-N-nombre`) y termina con al menos un commit.
+Las fases grandes se pueden dividir en varios commits, cada uno con su propio alcance.
+
+| Fase | Rama | Commit(s) |
+|---|---|---|
+| — | `docs/plan-implementacion` | `docs(plan): agrega plan de implementación de auto-minuta` |
+| 0 | `chore/fase-0-base` | `chore(repo): agrega .gitignore y README inicial` |
+| 1 | `feat/fase-1-backend` | `feat(backend): crea esqueleto de FastAPI con configuración y endpoint /config` |
+| 2 | `feat/fase-2-whisper` | `feat(whisper): agrega cliente de faster-whisper con detección de GPU` |
+| 3 | `feat/fase-3-audio` | `feat(audio): agrega captura local del audio del sistema y del micrófono` |
+| 4 | `feat/fase-4-transcriptions` | `feat(auth): agrega usuario local como dependencia de autenticación` |
+|   |   | `feat(transcriptions): agrega grabación y transcripción en vivo por websocket` |
+|   |   | `feat(transcriptions): agrega exportación de transcripciones a markdown` |
+|   |   | `test(transcriptions): agrega tests del flujo completo con fakes` |
+| 5 | `feat/fase-5-frontend` | `feat(frontend): crea esqueleto de React con Vite, Tailwind y React Query` |
+| 6 | `feat/fase-6-ui` | `feat(ui): agrega controles de grabación y panel de transcripción en vivo` |
+|   |   | `feat(ui): agrega descarga de la transcripción en markdown` |
+| 7 | `docs/fase-7-cierre` | `docs(readme): completa instrucciones de instalación y uso` |
+|   |   | `fix(…)` / `perf(…)` según lo que aparezca en la prueba real |
