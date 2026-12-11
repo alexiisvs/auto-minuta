@@ -1,0 +1,114 @@
+import logging
+import queue
+import threading
+import warnings
+
+import numpy as np
+import soundcard as sc
+
+from src.audio.config import AudioConfig
+from src.audio.constants import SAMPLE_RATE
+from src.audio.exceptions import AudioCaptureError, AudioDeviceNotFound
+from src.audio.sources.base import AudioSource
+from src.audio.utils import mix, to_mono
+
+logger = logging.getLogger(__name__)
+
+# soundcard avisa con un warning cada vez que hay una discontinuidad en el loopback.
+warnings.filterwarnings("ignore", category=sc.SoundcardRuntimeWarning)
+
+# Si el loopback se adelanta al micrófono más de esto (en bloques), se descarta lo más antiguo.
+MAX_LOOPBACK_BACKLOG = 4
+
+
+class LocalAudioSource(AudioSource):
+    """Graba en este PC el audio del sistema (loopback de Windows) y el micrófono, y los mezcla.
+
+    El micrófono marca el ritmo: produce bloques continuos. El loopback de Windows deja de
+    entregar muestras cuando nada suena, así que si no hay bloque de loopback se usa silencio.
+    """
+
+    def __init__(self, config: AudioConfig) -> None:
+        self._config = config
+        self._block_frames = int(SAMPLE_RATE * config.BLOCK_SECONDS)
+        self._mic_queue: queue.Queue[np.ndarray] = queue.Queue()
+        self._loopback_queue: queue.Queue[np.ndarray] = queue.Queue()
+        self._stop_event = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._error: Exception | None = None
+
+    def start(self) -> None:
+        loopback, microphone = self._resolve_devices()
+        logger.info("Capturando sistema: '%s' + micrófono: '%s'", loopback.name, microphone.name)
+
+        self._stop_event.clear()
+        self._error = None
+        self._drain()
+        self._threads = [
+            threading.Thread(
+                target=self._record, args=(microphone, self._mic_queue), name="mic", daemon=True
+            ),
+            threading.Thread(
+                target=self._record,
+                args=(loopback, self._loopback_queue),
+                name="loopback",
+                daemon=True,
+            ),
+        ]
+        for thread in self._threads:
+            thread.start()
+
+    def read(self, timeout: float) -> np.ndarray | None:
+        if self._error is not None:
+            raise AudioCaptureError() from self._error
+        try:
+            mic_block = self._mic_queue.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+        while self._loopback_queue.qsize() > MAX_LOOPBACK_BACKLOG:
+            self._loopback_queue.get_nowait()
+        try:
+            loopback_block = self._loopback_queue.get_nowait()
+        except queue.Empty:
+            loopback_block = np.zeros_like(mic_block)
+
+        return mix(mic_block, loopback_block)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        for thread in self._threads:
+            thread.join(timeout=2)
+        self._threads = []
+        self._drain()
+
+    def _resolve_devices(self):
+        try:
+            speaker = (
+                sc.get_speaker(self._config.OUTPUT_DEVICE)
+                if self._config.OUTPUT_DEVICE
+                else sc.default_speaker()
+            )
+            microphone = (
+                sc.get_microphone(self._config.INPUT_DEVICE)
+                if self._config.INPUT_DEVICE
+                else sc.default_microphone()
+            )
+            loopback = sc.get_microphone(id=str(speaker.name), include_loopback=True)
+        except (IndexError, RuntimeError) as exc:
+            raise AudioDeviceNotFound() from exc
+        return loopback, microphone
+
+    def _record(self, device, target: queue.Queue[np.ndarray]) -> None:
+        try:
+            with device.recorder(samplerate=SAMPLE_RATE, channels=1) as recorder:
+                while not self._stop_event.is_set():
+                    target.put(to_mono(recorder.record(numframes=self._block_frames)))
+        except Exception as exc:
+            logger.exception("Falló la grabación de '%s'", device.name)
+            self._error = exc
+
+    def _drain(self) -> None:
+        for q in (self._mic_queue, self._loopback_queue):
+            while not q.empty():
+                q.get_nowait()
