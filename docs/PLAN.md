@@ -449,22 +449,23 @@ tipo(alcance): descripción en español
 - **alcance**: el dominio, carpeta o aspecto que se edita (`backend`, `whisper`, `audio`, `transcriptions`, `ui`…).
 - **descripción**: en presente ("agrega", no "agregado"), en minúscula, sin punto final, de 72 caracteres o menos.
 
-Cada fase se trabaja en su propia rama (`feat/fase-N-nombre`) y termina con al menos un commit.
+Flujo de ramas: el trabajo se hace en ramas `feat/...`, que se integran a `dev` y luego a `main`.
+Cada fase termina con al menos un commit.
 Las fases grandes se pueden dividir en varios commits, cada uno con su propio alcance.
 
-| Fase | Rama | Commit(s) |
-|---|---|---|
-| — | `docs/plan-implementacion` | `docs(plan): agrega plan de implementación de auto-minuta` |
-| 0 | `chore/fase-0-base` | `chore(repo): agrega .gitignore y README inicial` |
-| 1 | `feat/fase-1-backend` | `feat(backend): crea esqueleto de FastAPI con configuración y endpoint /config` |
-| 2 | `feat/fase-2-whisper` | `feat(whisper): agrega cliente de faster-whisper con detección de GPU` |
-| 3 | `feat/fase-3-audio` | `feat(audio): agrega captura local del audio del sistema y del micrófono` |
-| 4 | `feat/fase-4-transcriptions` | `feat(auth): agrega usuario local como dependencia de autenticación` |
-|   |   | `feat(transcriptions): agrega grabación y transcripción en vivo por websocket` |
-|   |   | `feat(transcriptions): agrega exportación de transcripciones a markdown` |
-|   |   | `test(transcriptions): agrega tests del flujo completo con fakes` |
-| 5 | `feat/fase-5-frontend` | `feat(frontend): crea esqueleto de React con Vite, Tailwind y React Query` |
-| 6 | `feat/fase-6-ui` | `feat(ui): agrega controles de grabación y panel de transcripción en vivo` |
-|   |   | `feat(ui): agrega descarga de la transcripción en markdown` |
-| 7 | `docs/fase-7-cierre` | `docs(readme): completa instrucciones de instalación y uso` |
-|   |   | `fix(…)` / `perf(…)` según lo que aparezca en la prueba real |
+| Fase | Commit(s) |
+|---|---|
+| — | `docs(plan): agrega plan de implementación de auto-minuta` |
+| 0 | `chore(repo): agrega .gitignore y README inicial` |
+| 1 | `feat(backend): crea esqueleto de FastAPI con configuración y endpoint /config` |
+| 2 | `feat(whisper): agrega cliente de faster-whisper con detección de GPU` |
+| 3 | `feat(audio): agrega captura local del audio del sistema y del micrófono` |
+| 4 | `feat(auth): agrega usuario local como dependencia de autenticación` |
+|   | `feat(transcriptions): agrega grabación y transcripción en vivo por websocket` |
+|   | `feat(transcriptions): agrega exportación de transcripciones a markdown` |
+|   | `test(transcriptions): agrega tests del flujo completo con fakes` |
+| 5 | `feat(frontend): crea esqueleto de React con Vite, Tailwind y React Query` |
+| 6 | `feat(ui): agrega controles de grabación y panel de transcripción en vivo` |
+|   | `feat(ui): agrega descarga de la transcripción en markdown` |
+| 7 | `docs(readme): completa instrucciones de instalación y uso` |
+|   | `fix(…)` / `perf(…)` según lo que aparezca en la prueba real |
