@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -8,12 +9,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from src.api import api_router
 from src.config import settings
 from src.exceptions import register_exception_handlers
+from src.whisper.client import WhisperClient
+from src.whisper.config import whisper_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # Cargar el modelo es lento y bloqueante: se hace en un hilo para no congelar el arranque.
+    app.state.transcriber = await asyncio.to_thread(WhisperClient, whisper_settings)
     yield
 
 
