@@ -59,8 +59,8 @@ npm run dev
 Abre <http://127.0.0.1:5173> en Chrome y presiona **Grabar**.
 
 - El backend tarda unos segundos en arrancar porque carga el modelo de Whisper.
-- La primera vez descarga el modelo (`small`, ~500 MB).
-- El texto aparece cada ~5 segundos. **Pausar** libera el micrófono; **Finalizar** transcribe lo
+- La primera vez descarga el modelo (`base`, ~150 MB).
+- El texto aparece cada ~5 segundos, con unos 4 s de atraso respecto de lo que se dice. **Pausar** libera el micrófono; **Finalizar** transcribe lo
   pendiente y habilita **Descargar .md**.
 - Si recargas la página en medio de una grabación, la interfaz la retoma.
 
@@ -71,7 +71,8 @@ La documentación interactiva de la API está en <http://127.0.0.1:8000/docs> (s
 
 | Variable | Por defecto | Para qué |
 |---|---|---|
-| `WHISPER_MODEL` | `small` | `tiny`, `base`, `small`, `medium`, `large-v3`, `turbo`. Más grande = más preciso y más lento |
+| `WHISPER_MODEL` | `base` | `tiny`, `base`, `small`, `medium`, `large-v3`, `turbo`. Más grande = más preciso y más lento. En CPU, `small` no alcanza el tiempo real |
+| `WHISPER_CPU_THREADS` | `0` | Hilos de CPU para Whisper. `0` = todos |
 | `WHISPER_DEVICE` | `auto` | `auto` usa la GPU NVIDIA si existe; si no, la CPU |
 | `WHISPER_BEAM_SIZE` | `1` | `5` es algo más preciso, pero más lento |
 | `WHISPER_LANGUAGE` | `es` | Idioma de la llamada |
@@ -132,7 +133,7 @@ descripción en español. Ver [docs/PLAN.md §12](docs/PLAN.md#12-convención-de
 | Síntoma | Solución |
 |---|---|
 | `429 Too Many Requests` al descargar el modelo | Hugging Face limita las descargas anónimas. Espera unos minutos y reintenta |
-| El texto se atrasa cada vez más | La CPU no alcanza: usa `WHISPER_MODEL=base` o sube `TRANSCRIPTION_CHUNK_SECONDS` |
+| El texto llega en bloques grandes y atrasado | La CPU no alcanza con el modelo elegido: la app se pone al día procesando más audio de una vez. Usa `WHISPER_MODEL=base` (o `tiny`) |
 | Solo se transcribe tu voz | La llamada suena por otro dispositivo: configura `AUDIO_OUTPUT_DEVICE` |
 | "No se pudo conectar con el servidor" | El backend no está corriendo o sigue cargando el modelo |
 

@@ -31,7 +31,7 @@ usuarios y login, resúmenes y chat con un LLM, Electron, soporte para Firefox.
 |---|---|---|
 | Arquitectura | Frontend (React) + Backend (FastAPI), cliente-servidor | Separación clara; el backend se reutiliza en web y Electron |
 | Motor de transcripción | `faster-whisper` (SYSTRAN, MIT) | Mismos modelos que Whisper de OpenAI, ~4× más rápido en CPU |
-| Modelo por defecto | `small`, `language="es"`, VAD activado, `beam_size=1` | Buen equilibrio precisión/velocidad en CPU (Ryzen 5 3500U) |
+| Modelo por defecto | `base`, `language="es"`, VAD activado, `beam_size=1`, todos los hilos de CPU | En CPU (Ryzen 5 3500U) `small` tarda ~6-7 s por bloque de 5 s y no alcanza el tiempo real; `base` tarda ~2 s |
 | Dispositivo | `WHISPER_DEVICE=auto`: CUDA + `float16` si hay GPU NVIDIA, si no CPU + `int8` | Aprovecha la GPU sin configurar nada; AMD no está soportado |
 | Captura de audio | Fuente intercambiable (`AudioSource`). V1: `LocalAudioSource` con `soundcard` | Permite agregar el modo `browser` y Electron sin reescribir el pipeline |
 | Formato de audio interno | PCM float32, mono, 16 kHz | Lo que espera Whisper |
@@ -453,8 +453,14 @@ Fases 0 a 6 implementadas y verificadas. De la Fase 7 falta solo la prueba con u
 - **Verificado:** captura del loopback reproduciendo audio por los parlantes; transcripción de
   punta a punta en Chrome (grabar, pausar, reanudar, finalizar, descargar `.md`); WebSocket
   rechaza orígenes ajenos; 38 tests del backend.
-- **Rendimiento medido** (Ryzen 5 3500U, `small`, CPU, `int8`): ~0,7 s de proceso por cada
-  segundo de audio. Alcanza para tiempo real, pero con poco margen.
+- **Rendimiento medido** (Ryzen 5 3500U, CPU, `int8`, 8 hilos), con un monólogo de 58 s por los parlantes:
+  - `small` en bloques de 5 s: ~6-7 s por bloque → el atraso crece sin fin. Whisper procesa cada
+    llamada como una ventana de 30 s, así que los bloques cortos no son proporcionalmente más baratos.
+  - `base` en bloques de 5 s: ~2 s por bloque → texto continuo, atraso estable de ~3,8 s, 94% de
+    las palabras del texto original (`small`: 96%).
+  - Si el procesamiento se atrasa, el siguiente bloque junta todo lo acumulado (hasta 25 s), lo que
+    es mucho más rápido que procesarlo de a 5 s: el pipeline se pone al día solo.
+  - Se eliminan los "..." que Whisper agrega cuando un bloque corta una frase.
 - **Desviaciones respecto del plan original:**
   - `transcriptions/storage.py` separa *dónde* se guardan los datos de la lógica de negocio
     (`service.py`). Al migrar a BD, se reemplaza `storage.py`.
