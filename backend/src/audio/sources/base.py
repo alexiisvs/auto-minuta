@@ -16,8 +16,14 @@ class AudioSource(ABC):
 
     @abstractmethod
     def read(self, timeout: float) -> np.ndarray | None:
-        """Devuelve el siguiente bloque, o None si no llegó nada dentro de `timeout` segundos."""
+        """Devuelve el siguiente bloque, o None si no llegó nada dentro de `timeout` segundos.
+
+        Con timeout=0 no espera: sirve para vaciar lo que quedó en cola después de stop().
+        """
 
     @abstractmethod
     def stop(self) -> None:
-        """Detiene la captura y libera los dispositivos. Se puede volver a llamar a start()."""
+        """Detiene la captura y libera los dispositivos, sin descartar lo ya grabado.
+
+        Se puede volver a llamar a start() para reanudar.
+        """

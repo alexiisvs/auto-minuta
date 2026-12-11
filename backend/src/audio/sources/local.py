@@ -18,7 +18,8 @@ logger = logging.getLogger(__name__)
 warnings.filterwarnings("ignore", category=sc.SoundcardRuntimeWarning)
 
 # Si el loopback se adelanta al micrófono más de esto (en bloques), se descarta lo más antiguo.
-MAX_LOOPBACK_BACKLOG = 4
+# Se compara contra la cola del micrófono: ambas crecen juntas mientras Whisper está ocupado.
+MAX_LOOPBACK_LEAD = 4
 
 
 class LocalAudioSource(AudioSource):
@@ -43,7 +44,6 @@ class LocalAudioSource(AudioSource):
 
         self._stop_event.clear()
         self._error = None
-        self._drain()
         self._threads = [
             threading.Thread(
                 target=self._record, args=(microphone, self._mic_queue), name="mic", daemon=True
@@ -62,11 +62,15 @@ class LocalAudioSource(AudioSource):
         if self._error is not None:
             raise AudioCaptureError() from self._error
         try:
-            mic_block = self._mic_queue.get(timeout=timeout)
+            mic_block = (
+                self._mic_queue.get(timeout=timeout)
+                if timeout > 0
+                else self._mic_queue.get_nowait()
+            )
         except queue.Empty:
             return None
 
-        while self._loopback_queue.qsize() > MAX_LOOPBACK_BACKLOG:
+        while self._loopback_queue.qsize() > self._mic_queue.qsize() + MAX_LOOPBACK_LEAD:
             self._loopback_queue.get_nowait()
         try:
             loopback_block = self._loopback_queue.get_nowait()
@@ -76,11 +80,11 @@ class LocalAudioSource(AudioSource):
         return mix(mic_block, loopback_block)
 
     def stop(self) -> None:
+        # Lo ya grabado queda en cola: read() lo sigue entregando hasta vaciarla.
         self._stop_event.set()
         for thread in self._threads:
             thread.join(timeout=2)
         self._threads = []
-        self._drain()
 
     def _resolve_devices(self):
         try:
@@ -107,8 +111,3 @@ class LocalAudioSource(AudioSource):
         except Exception as exc:
             logger.exception("Falló la grabación de '%s'", device.name)
             self._error = exc
-
-    def _drain(self) -> None:
-        for q in (self._mic_queue, self._loopback_queue):
-            while not q.empty():
-                q.get_nowait()
