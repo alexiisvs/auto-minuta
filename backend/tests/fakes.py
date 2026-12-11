@@ -24,23 +24,35 @@ class FakeTranscriber:
 
 
 class FakeAudioSource:
-    """Fuente de audio falsa: entrega bloques de 0,5 s de silencio sin tocar dispositivos."""
+    """Fuente de audio falsa, sin dispositivos: produce bloques de 0,5 s de silencio a un ritmo
+    fijo (uno cada 5 ms de reloj), igual que una fuente real pero acelerada."""
+
+    INTERVAL_SECONDS = 0.005
 
     def __init__(self, block_seconds: float = 0.5) -> None:
         self._block = np.zeros(int(16_000 * block_seconds), dtype=np.float32)
+        self._next_at = 0.0
         self.running = False
         self.starts = 0
 
     def start(self) -> None:
         self.running = True
         self.starts += 1
+        self._next_at = time.monotonic() + self.INTERVAL_SECONDS
 
     def read(self, timeout: float) -> np.ndarray | None:
         if not self.running:
             if timeout > 0:
                 time.sleep(min(timeout, 0.01))
             return None
-        time.sleep(0.005)
+        wait = self._next_at - time.monotonic()
+        if wait > timeout:
+            if timeout > 0:
+                time.sleep(timeout)
+            return None
+        if wait > 0:
+            time.sleep(wait)
+        self._next_at += self.INTERVAL_SECONDS
         return self._block
 
     def stop(self) -> None:

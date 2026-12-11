@@ -66,3 +66,23 @@ def test_segment_times_are_offset_across_chunks() -> None:
     assert starts[0] == 0.0
     assert all(later > earlier for earlier, later in zip(starts, starts[1:], strict=False))
     assert pipeline._offset_seconds == 2.0  # 4 bloques de 0,5 s, sin perder audio en los cortes
+
+
+def test_backlog_is_transcribed_in_one_larger_chunk() -> None:
+    # Whisper se atrasó: hay 12 s acumulados. Se deben procesar juntos, no de a 5 s.
+    transcriber = FakeTranscriber()
+    pipeline = TranscriptionPipeline(
+        source=QueuedAudioSource(blocks=24),
+        transcriber=transcriber,
+        chunk_seconds=5.0,
+        on_segments=lambda segments, processed: None,
+        on_error=lambda exc: None,
+    )
+
+    pipeline._append(pipeline._source.read(timeout=0))
+    pipeline._drain_source()
+    pipeline._flush(cut_at_pause=True)
+
+    assert transcriber.calls == 1
+    assert pipeline._offset_seconds + pipeline._buffered_frames / 16_000 == 12.0
+    assert pipeline._offset_seconds > 5.0

@@ -6,7 +6,7 @@ import numpy as np
 
 from src.audio.constants import SAMPLE_RATE
 from src.audio.sources.base import AudioSource
-from src.transcriptions.constants import PROMPT_CONTEXT_CHARS
+from src.transcriptions.constants import MAX_CHUNK_SECONDS, PROMPT_CONTEXT_CHARS
 from src.transcriptions.utils import find_quiet_cut
 from src.whisper.client import Transcriber, WhisperSegment
 
@@ -39,6 +39,7 @@ class TranscriptionPipeline:
         self._source = source
         self._transcriber = transcriber
         self._chunk_frames = int(chunk_seconds * SAMPLE_RATE)
+        self._max_chunk_frames = int(max(chunk_seconds, MAX_CHUNK_SECONDS) * SAMPLE_RATE)
         self._on_segments = on_segments
         self._on_error = on_error
 
@@ -86,6 +87,8 @@ class TranscriptionPipeline:
                     continue
                 self._append(block)
                 if self._buffered_frames >= self._chunk_frames:
+                    # Si Whisper se atrasó, se procesa todo lo acumulado de una vez.
+                    self._drain_source()
                     self._flush(cut_at_pause=True)
             # Al finalizar se transcribe todo lo que quedó en cola, sin perder el final.
             self._drain_source()
@@ -108,7 +111,7 @@ class TranscriptionPipeline:
         audio = np.concatenate(self._buffer)
         self._buffer, self._buffered_frames = [], 0
         if cut_at_pause:
-            cut = find_quiet_cut(audio)
+            cut = find_quiet_cut(audio[: self._max_chunk_frames])
             if cut < len(audio):
                 self._append(audio[cut:])  # el resto se transcribe con el bloque siguiente
             audio = audio[:cut]
