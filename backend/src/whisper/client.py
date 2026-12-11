@@ -1,4 +1,6 @@
 import logging
+import os
+import re
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -11,6 +13,14 @@ from src.whisper.config import WhisperConfig
 logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16_000
+
+# Whisper escribe "..." cuando un bloque corta una frase; en una transcripción continua sobran.
+_ELLIPSIS = re.compile(r"\s*(?:\.{3}|…)\s*")
+_SPACES = re.compile(r"\s{2,}")
+
+
+def clean_text(text: str) -> str:
+    return _SPACES.sub(" ", _ELLIPSIS.sub(" ", text)).strip()
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,25 +58,30 @@ class WhisperClient:
         self.beam_size = config.BEAM_SIZE
         self.no_speech_threshold = config.NO_SPEECH_THRESHOLD
         self.device, self.compute_type = resolve_device(config.DEVICE, config.COMPUTE_TYPE)
+        self.cpu_threads = config.CPU_THREADS or os.cpu_count() or 4
 
         logger.info(
-            "Cargando Whisper '%s' en %s (%s)...", self.model_name, self.device, self.compute_type
+            "Cargando Whisper '%s' en %s (%s, %d hilos)...",
+            self.model_name,
+            self.device,
+            self.compute_type,
+            self.cpu_threads,
         )
         self._model = self._load_model()
         logger.info("Whisper listo.")
 
     def _load_model(self) -> WhisperModel:
+        options = {
+            "device": self.device,
+            "compute_type": self.compute_type,
+            "cpu_threads": self.cpu_threads,
+        }
         # Primero se intenta la copia local, para no consultar Hugging Face en cada arranque.
         try:
-            return WhisperModel(
-                self.model_name,
-                device=self.device,
-                compute_type=self.compute_type,
-                local_files_only=True,
-            )
+            return WhisperModel(self.model_name, local_files_only=True, **options)
         except Exception:
             logger.info("Modelo no encontrado en caché: descargando '%s'...", self.model_name)
-            return WhisperModel(self.model_name, device=self.device, compute_type=self.compute_type)
+            return WhisperModel(self.model_name, **options)
 
     def transcribe(
         self, audio: np.ndarray, initial_prompt: str | None = None
@@ -82,7 +97,7 @@ class WhisperClient:
         )
         result: list[WhisperSegment] = []
         for segment in segments:  # es un generador: la transcripción ocurre al iterar
-            text = segment.text.strip()
+            text = clean_text(segment.text)
             if not text or segment.no_speech_prob > self.no_speech_threshold:
                 continue
             result.append(WhisperSegment(segment.start, segment.end, text))

@@ -16,3 +16,17 @@ def test_resolve_device(monkeypatch, cuda_devices, device, compute_type, expecte
     monkeypatch.setattr(client.ctranslate2, "get_cuda_device_count", lambda: cuda_devices)
 
     assert client.resolve_device(device, compute_type) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (" Hoy vamos a revisar...", "Hoy vamos a revisar"),
+        ("...revisar el avance", "revisar el avance"),
+        ("la semana... pasada", "la semana pasada"),
+        ("quizás… bueno sí", "quizás bueno sí"),
+        ("Frase normal.", "Frase normal."),
+    ],
+)
+def test_clean_text_removes_ellipsis(raw: str, expected: str) -> None:
+    assert client.clean_text(raw) == expected
