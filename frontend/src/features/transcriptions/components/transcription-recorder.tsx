@@ -11,6 +11,7 @@ import { useStopTranscription } from '../api/stop-transcription'
 import { useTranscriptStream } from '../hooks/use-transcript-stream'
 import type { Transcription, TranscriptionStatus } from '../types'
 
+import { DownloadButton } from './download-button'
 import { RecorderControls } from './recorder-controls'
 import { StatusBadge } from './status-badge'
 import { TranscriptPanel } from './transcript-panel'
@@ -63,6 +64,7 @@ export const TranscriptionRecorder = () => {
           {current && <span className="text-sm text-slate-500">{current.title}</span>}
         </div>
         <div className="flex gap-2">
+          {current && status === 'stopped' && <DownloadButton transcriptionId={current.id} />}
           <RecorderControls
             status={status}
             pendingAction={pendingAction}
