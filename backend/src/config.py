@@ -1,0 +1,18 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from src.constants import Environment
+
+
+class Config(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    ENVIRONMENT: Environment = Environment.LOCAL
+    HOST: str = "127.0.0.1"
+    PORT: int = 8000
+    CORS_ORIGINS: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+    APP_NAME: str = "auto-minuta"
+    APP_VERSION: str = "0.1.0"
+
+
+settings = Config()

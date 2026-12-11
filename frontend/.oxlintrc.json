@@ -1,0 +1,55 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["react", "typescript", "oxc", "import"],
+  "rules": {
+    "react/rules-of-hooks": "error",
+    "react/only-export-components": ["warn", { "allowConstantExport": true }],
+    "import/no-cycle": "error"
+  },
+  // Arquitectura unidireccional de bulletproof-react: shared -> features -> app.
+  "overrides": [
+    {
+      // El código compartido no depende de features ni de app.
+      "files": [
+        "src/components/**",
+        "src/config/**",
+        "src/hooks/**",
+        "src/lib/**",
+        "src/types/**",
+        "src/utils/**"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^@/(features|app)/",
+                "message": "El código compartido no puede importar de features ni de app."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // Una feature no importa de app ni de otras features: se componen en src/app.
+      // Al crear una feature nueva, agrégala a la expresión de las demás, p. ej. (auth|summaries).
+      "files": ["src/features/transcriptions/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              { "regex": "^@/app/", "message": "Las features no pueden importar de app." },
+              {
+                "regex": "^@/features/(auth|summaries|chat)/",
+                "message": "No se permiten imports entre features."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
