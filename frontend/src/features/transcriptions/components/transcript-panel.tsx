@@ -53,6 +53,12 @@ export const TranscriptPanel = ({ segments, status }: TranscriptPanelProps) => {
               <span>{segment.text}</span>
             </li>
           ))}
+          {status === 'recording' && (
+            <li className="flex items-center gap-2 text-sm text-slate-400" aria-hidden>
+              <span className="size-2 animate-pulse rounded-full bg-red-500" />
+              Escuchando…
+            </li>
+          )}
         </ol>
       )}
     </section>
