@@ -14,5 +14,7 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    // En Docker sobre Windows, la carpeta montada no avisa de los cambios: hay que revisarla.
+    watch: process.env.WATCH_POLLING === 'true' ? { usePolling: true, interval: 300 } : undefined,
   },
 })
