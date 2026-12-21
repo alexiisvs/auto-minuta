@@ -1,5 +1,6 @@
-# PostgreSQL para desarrollo local. Uso: docker compose up -d
-# Las credenciales son solo para este equipo: el puerto no se expone a la red.
+# Entorno de desarrollo completo. Uso: docker compose up --build
+# Los puertos se publican solo en 127.0.0.1: nada queda expuesto a la red.
+# Las credenciales de la base son solo para este equipo.
 services:
   db:
     image: postgres:18-alpine
@@ -17,5 +18,50 @@ services:
       timeout: 3s
       retries: 10
 
+  backend:
+    build: ./backend
+    env_file: backend/.env
+    environment:
+      # Pisan los valores de backend/.env que solo sirven fuera de Docker.
+      DATABASE_URL: postgresql+asyncpg://auto_minuta:auto_minuta@db:5432/auto_minuta
+      AUDIO_CAPTURE_MODE: browser # el contenedor no tiene acceso al audio de Windows
+      WATCHFILES_FORCE_POLLING: "true" # la carpeta montada no avisa de los cambios
+    command: >
+      sh -c "alembic upgrade head &&
+      exec uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir src"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./backend/src:/app/src
+      - ./backend/alembic:/app/alembic
+      - ./backend/tests:/app/tests
+      - whisper_models:/home/app/.cache
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/config')
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5m # la primera vez descarga el modelo de Whisper
+
+  frontend:
+    build: ./frontend
+    environment:
+      WATCH_POLLING: "true"
+    ports:
+      - "127.0.0.1:5173:5173"
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/public:/app/public
+    depends_on:
+      - backend
+
 volumes:
   db_data:
+  whisper_models:
