@@ -43,9 +43,16 @@ el modelo de Whisper.
 - El backend aplica las migraciones pendientes cada vez que arranca.
 - En Docker el audio siempre lo graba Chrome (`AUDIO_CAPTURE_MODE=browser`, fijado en
   `docker-compose.yml`): el contenedor no tiene acceso al audio de Windows.
-- Los cambios en `backend/src` y `frontend/src` se recargan solos. Si cambias dependencias
-  (`requirements/`, `package.json`) o un `Dockerfile`, vuelve a correr `docker compose up --build`.
-- `docker compose down` apaga todo y conserva los datos.
+- Whisper corre siempre en la CPU con el mecanismo `window`, aunque `backend/.env` diga otra cosa.
+- Las fechas usan la hora de `America/Santiago`. Para otra zona, define `TZ` antes de levantar
+  (`$env:TZ="America/Lima"`).
+- Los cambios en `frontend/src` se recargan solos. Los de `backend/src` se aplican con
+  `docker compose restart backend`, porque reiniciar el backend finaliza la grabación en curso. Para
+  que se recargue solo mientras desarrollas: `$env:BACKEND_RELOAD=1; docker compose up`.
+- Si cambias dependencias (`requirements/`, `package.json`) o un `Dockerfile`, vuelve a correr
+  `docker compose up --build`.
+- `docker compose down` apaga todo y conserva los datos. Si estabas grabando, espera hasta 2 minutos
+  a que se transcriba lo pendiente.
 
 ## Sin Docker (solo Windows)
 

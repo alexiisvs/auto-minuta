@@ -25,10 +25,20 @@ services:
       # Pisan los valores de backend/.env que solo sirven fuera de Docker.
       DATABASE_URL: postgresql+asyncpg://auto_minuta:auto_minuta@db:5432/auto_minuta
       AUDIO_CAPTURE_MODE: browser # el contenedor no tiene acceso al audio de Windows
+      # La imagen es solo CPU: un .env ajustado para GPU no arrancaría o se atrasaría.
+      WHISPER_DEVICE: cpu
+      WHISPER_COMPUTE_TYPE: auto
+      TRANSCRIPTION_MECHANISM: window
+      TZ: ${TZ:-America/Santiago} # hora de los títulos y del .md; sin esto sería UTC
       WATCHFILES_FORCE_POLLING: "true" # la carpeta montada no avisa de los cambios
+    # Sin recarga por defecto: reiniciar el backend finaliza la grabación en curso.
+    # Para desarrollar se activa con BACKEND_RELOAD=1.
     command: >
       sh -c "alembic upgrade head &&
-      exec uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir src"
+      exec uvicorn src.main:app --host 0.0.0.0 --port 8000
+      ${BACKEND_RELOAD:+--reload --reload-dir src}"
+    restart: on-failure # p. ej. si falla la descarga del modelo
+    stop_grace_period: 2m # al apagar, Whisper termina de transcribir lo pendiente
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
