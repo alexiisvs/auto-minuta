@@ -42,7 +42,7 @@ export const RecorderControls = ({
           Reanudar
         </Button>
       )}
-      <Button variant="dark" onClick={onStop} isLoading={pendingAction === 'stop'} disabled={busy}>
+      <Button variant="accent" onClick={onStop} isLoading={pendingAction === 'stop'} disabled={busy}>
         Finalizar
       </Button>
     </div>

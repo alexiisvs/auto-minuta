@@ -15,7 +15,7 @@ export const Input = ({ label, hint, ...props }: InputProps) => {
       <input
         id={id}
         aria-describedby={hint ? `${id}-hint` : undefined}
-        className="rounded-lg bg-white px-3 py-2 text-sm ring-1 ring-slate-300 focus-visible:outline-2 focus-visible:outline-slate-900"
+        className="rounded-lg bg-white px-3 py-2 text-sm ring-1 ring-slate-300 focus-visible:outline-2 focus-visible:outline-indigo-600"
         {...props}
       />
       {hint && (

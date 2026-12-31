@@ -8,7 +8,7 @@ export const LoginRoute = () => (
     <LoginForm />
     <p className="text-sm text-slate-600">
       ¿No tienes cuenta?{' '}
-      <Link to="/register" className="font-medium text-slate-900 underline">
+      <Link to="/register" className="font-medium text-indigo-700 hover:text-indigo-900">
         Créala aquí
       </Link>
     </p>
