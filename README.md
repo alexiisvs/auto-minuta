@@ -2,7 +2,8 @@
 
 Transcribe en tiempo real tus llamadas (Teams, Meet, Zoom, llamadas desde el PC): graba lo que
 suena en el computador (y, si quieres, tu micrófono), lo transcribe localmente con Whisper y
-guarda cada transcripción para descargarla en Markdown.
+guarda cada transcripción para descargarla en Markdown. Si quieres, genera un resumen con un modelo
+de lenguaje local.
 
 Todo corre en tu equipo: ni el audio ni el texto se envían a servicios externos.
 
@@ -12,6 +13,7 @@ Todo corre en tu equipo: ni el audio ni el texto se envían a servicios externos
 
 - **Backend:** Python 3.13 · FastAPI · faster-whisper · WhisperLiveKit (SimulStreaming) ·
   soundcard (loopback de Windows)
+- **Resúmenes:** Ollama · Qwen 3.5
 - **Base de datos:** PostgreSQL 18 (en Docker) · SQLAlchemy 2 async · Alembic
 - **Frontend:** React 19 · TypeScript · Vite · Tailwind · TanStack Query
 
@@ -36,9 +38,9 @@ docker run --rm python:3.13-slim python -c "import secrets; print(secrets.token_
 docker compose up --build
 ```
 
-Enciende PostgreSQL, el backend (<http://127.0.0.1:8000>) y el frontend
-(<http://127.0.0.1:5173>). La primera vez tarda varios minutos: construye las imágenes y descarga
-el modelo de Whisper.
+Enciende PostgreSQL, Ollama, el backend (<http://127.0.0.1:8000>) y el frontend
+(<http://127.0.0.1:5173>). La primera vez tarda bastante: construye las imágenes y descarga Ollama,
+el modelo de Whisper y el de los resúmenes (~3,4 GB). Se puede grabar antes de que termine este último.
 
 - El backend aplica las migraciones pendientes cada vez que arranca.
 - En Docker el audio siempre lo graba Chrome (`AUDIO_CAPTURE_MODE=browser`, fijado en
@@ -134,6 +136,9 @@ sirve <http://localhost:5173>, pero la sesión es aparte: hay que iniciarla en c
 - Solo puede haber una grabación a la vez en todo el servidor. Si cierras sesión mientras grabas,
   **la grabación sigue**: vuelve a entrar para finalizarla.
 
+- **Generar resumen** aparece al finalizar una grabación y en su detalle, dentro de **Grabaciones**
+  (ver [Resúmenes](#resúmenes)).
+
 La documentación interactiva de la API está en <http://127.0.0.1:8000/docs> (solo con
 `ENVIRONMENT=local` o `staging`).
 
@@ -162,6 +167,28 @@ español:
 En CPU, `alignatt` no alcanza el tiempo real y el atraso se acumula; por eso `window` es el
 valor por defecto. Con GPU, `alignatt` todavía no está medido.
 
+## Resúmenes
+
+Solo se generan al presionar **Generar resumen**, a partir de la transcripción guardada. El modelo
+corre en tu equipo, en segundo plano: puedes salir de la página. Se genera uno a la vez.
+
+1. **Dividir** la transcripción en trozos de unos 13 minutos, sin cortar frases.
+2. **Extraer** los hechos de cada trozo, con el minuto en que se dijeron.
+3. **Verificar** cada hecho contra su trozo y descartar los que no tienen respaldo.
+4. **Puntuar** su importancia y quedarse con los relevantes.
+5. **Armar un esquema** que los agrupa por tema.
+6. **Redactar** el resumen, los temas, las decisiones y las tareas.
+7. **Revisar** el texto final contra los hechos.
+
+Si falla, **Reintentar** sigue desde el último trozo leído. Un modelo chico se equivoca: revisa lo
+importante contra la transcripción.
+
+En CPU tarda varios minutos y compite con Whisper: evita generar un resumen mientras grabas.
+
+Para cambiar de modelo con Docker, define `LLM_MODEL` en un archivo `.env` junto a
+`docker-compose.yml` (no en `backend/.env`) y corre `docker compose up -d`: se descarga solo. Sin Docker, instala
+[Ollama](https://ollama.com), corre `ollama pull qwen3.5:4b` y usa `backend/.env`.
+
 ## Configuración (`backend/.env`)
 
 | Variable | Por defecto | Para qué |
@@ -182,6 +209,9 @@ valor por defecto. Con GPU, `alignatt` todavía no está medido.
 | `WHISPER_CPU_THREADS` | `0` | `window`: hilos de CPU para Whisper. `0` = todos |
 | `WHISPER_FRAME_THRESHOLD` | `25` | `alignatt`: más alto = espera más antes de escribir cada palabra y se equivoca menos |
 | `WHISPER_AUDIO_MAX_SECONDS` | `30` | `alignatt`: audio que Whisper conserva como contexto (5 a 30) |
+| `LLM_BASE_URL` | `http://127.0.0.1:11434` | Servidor de Ollama. Con Docker se ignora |
+| `LLM_MODEL` | `qwen3.5:4b` | Modelo de los resúmenes. Con Docker se define aparte (ver [Resúmenes](#resúmenes)) |
+| `LLM_TIMEOUT_SECONDS` | `1800` | Espera máxima por cada llamada al modelo |
 | `AUDIO_CAPTURE_MODE` | `local` | `local`: el backend graba el audio de este PC (solo Windows). `browser`: lo graba Chrome y lo envía al backend |
 | `AUDIO_CAPTURE_MICROPHONE` | `false` | `true` mezcla también tu micrófono. Usa audífonos para evitar eco |
 | `AUDIO_OUTPUT_DEVICE` | (vacío) | `local`: nombre o parte del nombre de la salida a capturar. Vacío = la predeterminada de Windows |
@@ -206,6 +236,8 @@ Al arrancar, el log indica si se usa `cuda` o `cpu`. Con GPU puedes subir a `lar
 - **Transcripciones:** en PostgreSQL, en el volumen `auto-minuta_db_data` de Docker.
   `docker compose down` lo conserva; `docker compose down -v` **borra todos los datos** (y los
   modelos descargados).
+- **Resúmenes:** en PostgreSQL, junto a su transcripción.
+- **Modelo de los resúmenes:** con Docker, en el volumen `auto-minuta_ollama_models`.
 - **Modelos de Whisper:**
   - Con Docker: en el volumen `auto-minuta_whisper_models`.
   - Sin Docker, `window`: `%USERPROFILE%\.cache\huggingface\hub`. Para liberar espacio, borra la carpeta
@@ -273,6 +305,7 @@ descripción en español. Ver [docs/PLAN.md §12](docs/PLAN.md#12-convención-de
 | El backend no arranca: `relation "..." does not exist` | Faltan migraciones: `.venv\Scripts\alembic upgrade head` |
 | El backend no arranca: error en `JWT_SECRET` | Falta `AUTH_JWT_SECRET`, o es muy corta, en `backend/.env` (ver [Con Docker](#con-docker-recomendado)) |
 | "No se pudo conectar con el servidor" | El backend no está corriendo o sigue cargando el modelo. Con Docker, revisa `docker compose logs backend` |
+| El resumen falla: "aún no está descargado" | Revisa el avance con `docker compose logs ollama-pull` |
 | Con Docker, una variable de `backend/.env` toma un valor raro | `docker compose` lee como valor el comentario de una variable vacía (`CLAVE=   # comentario`). Deja el comentario en su propia línea |
 
 ## Privacidad y consentimiento
