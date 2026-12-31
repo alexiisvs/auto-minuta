@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { Alert } from '@/components/ui/alert'
 
@@ -20,7 +20,12 @@ import { TranscriptPanel } from './transcript-panel'
 
 type Current = { id: string; title: string; status: TranscriptionStatus }
 
-export const TranscriptionRecorder = () => {
+type TranscriptionRecorderProps = {
+  /** Resumen, que es de otra feature. Aparece al finalizar, si hay texto que resumir. */
+  renderSummary: (transcriptionId: string) => ReactNode
+}
+
+export const TranscriptionRecorder = ({ renderSummary }: TranscriptionRecorderProps) => {
   const queryClient = useQueryClient()
   const [current, setCurrent] = useState<Current | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -149,6 +154,8 @@ export const TranscriptionRecorder = () => {
           del sistema para captar todo lo que suena en el equipo.
         </p>
       )}
+
+      {current && status === 'stopped' && stream.segments.length > 0 && renderSummary(current.id)}
 
       <TranscriptPanel segments={stream.segments} partial={stream.partial} status={status} />
 

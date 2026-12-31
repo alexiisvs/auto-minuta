@@ -1,6 +1,7 @@
 import { Link, useParams } from 'react-router'
 
 import { ArrowLeftIcon } from '@/components/ui/icons'
+import { SummaryPanel } from '@/features/summaries/components/summary-panel'
 import { TranscriptionDetail } from '@/features/transcriptions/components/transcription-detail'
 
 export const TranscriptionRoute = () => {
@@ -14,7 +15,10 @@ export const TranscriptionRoute = () => {
         <ArrowLeftIcon />
         Grabaciones
       </Link>
-      <TranscriptionDetail transcriptionId={transcriptionId} />
+      <TranscriptionDetail
+        transcriptionId={transcriptionId}
+        renderSummary={(id) => <SummaryPanel key={id} transcriptionId={id} />}
+      />
     </>
   )
 }

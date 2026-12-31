@@ -3,6 +3,7 @@ import { Outlet, useLocation } from 'react-router'
 import { ProtectedRoute } from '@/components/auth/protected-route'
 import { MainLayout, Page, type NavigationItem } from '@/components/layouts/main-layout'
 import { ListIcon, MicIcon, SettingsIcon } from '@/components/ui/icons'
+import { SummaryPanel } from '@/features/summaries/components/summary-panel'
 import { RecordingIndicator } from '@/features/transcriptions/components/recording-indicator'
 import { TranscriptionRecorder } from '@/features/transcriptions/components/transcription-recorder'
 
@@ -20,7 +21,7 @@ export const RootRoute = () => {
       <MainLayout navigation={navigation}>
         {/* Siempre montada: en modo browser, desmontarla cortaría el audio al cambiar de vista. */}
         <Page isHidden={!isRecorder}>
-          <TranscriptionRecorder />
+          <TranscriptionRecorder renderSummary={(id) => <SummaryPanel key={id} transcriptionId={id} />} />
         </Page>
         {!isRecorder && (
           <Page>
