@@ -17,15 +17,46 @@ Todo corre en tu equipo: ni el audio ni el texto se envían a servicios externos
 
 ## Requisitos
 
-- Windows 10/11 (la captura local usa el loopback de WASAPI).
-- Python 3.12 o 3.13.
-- Node.js 20 o superior.
-- Docker Desktop (para PostgreSQL).
+- Docker Desktop.
 - Chrome (Firefox aún no está soportado).
-- GPU NVIDIA: opcional. Sin ella, Whisper corre en la CPU con el mecanismo `window`
-  (ver [Transcripción en vivo](#transcripción-en-vivo)).
+- GPU NVIDIA: opcional y, por ahora, solo sin Docker. Sin ella, Whisper corre en la CPU con el
+  mecanismo `window` (ver [Transcripción en vivo](#transcripción-en-vivo)).
 
-## Instalación
+Para correr el backend y el frontend sin Docker, además: Windows 10/11, Python 3.12 o 3.13 y
+Node.js 20.19 o superior.
+
+## Con Docker (recomendado)
+
+```powershell
+copy backend\.env.example backend\.env
+
+# Genera una clave y pégala en AUTH_JWT_SECRET, dentro de backend\.env
+docker run --rm python:3.13-slim python -c "import secrets; print(secrets.token_urlsafe(48))"
+
+docker compose up --build
+```
+
+Enciende PostgreSQL, el backend (<http://127.0.0.1:8000>) y el frontend
+(<http://127.0.0.1:5173>). La primera vez tarda varios minutos: construye las imágenes y descarga
+el modelo de Whisper.
+
+- El backend aplica las migraciones pendientes cada vez que arranca.
+- En Docker el audio siempre lo graba Chrome (`AUDIO_CAPTURE_MODE=browser`, fijado en
+  `docker-compose.yml`): el contenedor no tiene acceso al audio de Windows.
+- Whisper corre siempre en la CPU con el mecanismo `window`, aunque `backend/.env` diga otra cosa.
+- Las fechas usan la hora de `America/Santiago`. Para otra zona, define `TZ` antes de levantar
+  (`$env:TZ="America/Lima"`).
+- Los cambios en `frontend/src` se recargan solos. Los de `backend/src` se aplican con
+  `docker compose restart backend`, porque reiniciar el backend finaliza la grabación en curso. Para
+  que se recargue solo mientras desarrollas: `$env:BACKEND_RELOAD=1; docker compose up`.
+- Si cambias dependencias (`requirements/`, `package.json`) o un `Dockerfile`, vuelve a correr
+  `docker compose up --build`.
+- `docker compose down` apaga todo y conserva los datos. Si estabas grabando, espera hasta 2 minutos
+  a que se transcriba lo pendiente.
+
+## Sin Docker (solo Windows)
+
+Permite usar `AUDIO_CAPTURE_MODE=local`: el backend graba el audio del PC sin pasar por Chrome.
 
 ### Backend
 
@@ -52,7 +83,7 @@ copy .env.example .env
 Con Docker Desktop abierto:
 
 ```powershell
-docker compose up -d                       # desde la raíz: enciende PostgreSQL
+docker compose up -d db                    # desde la raíz: enciende solo PostgreSQL
 cd backend
 .venv\Scripts\alembic upgrade head         # crea o actualiza las tablas
 ```
@@ -67,9 +98,9 @@ npm install
 copy .env.example .env.local
 ```
 
-## Uso
+### Arranque
 
-Con PostgreSQL encendido (`docker compose up -d`), en dos terminales:
+Con PostgreSQL encendido (`docker compose up -d db`), en dos terminales:
 
 ```powershell
 # Terminal 1: backend (http://127.0.0.1:8000)
@@ -82,6 +113,8 @@ cd backend
 cd frontend
 npm run dev
 ```
+
+## Uso
 
 Abre <http://127.0.0.1:5173> en Chrome, crea una cuenta y presiona **Grabar**. Usa siempre
 `127.0.0.1` y no `localhost`: son sitios distintos para el navegador y no enviaría la sesión.
@@ -159,7 +192,8 @@ Si Teams usa unos audífonos distintos a la salida predeterminada de Windows, po
 
 ### Usar una GPU NVIDIA
 
-1. Instala PyTorch desde el índice `cu129` (ver [Instalación](#backend)).
+1. Sin Docker, instala PyTorch desde el índice `cu129` (ver [Backend](#backend)). En Docker la GPU aún
+   no está soportada.
 2. faster-whisper necesita además las librerías de CUDA 12 y cuDNN 9. Sigue la
    [guía de GPU de faster-whisper](https://github.com/SYSTRAN/faster-whisper#gpu) para
    instalarlas.
@@ -170,9 +204,11 @@ Al arrancar, el log indica si se usa `cuda` o `cpu`. Con GPU puedes subir a `lar
 ## Dónde quedan los datos
 
 - **Transcripciones:** en PostgreSQL, en el volumen `auto-minuta_db_data` de Docker.
-  `docker compose down` lo conserva; `docker compose down -v` **borra todos los datos**.
+  `docker compose down` lo conserva; `docker compose down -v` **borra todos los datos** (y los
+  modelos descargados).
 - **Modelos de Whisper:**
-  - `window`: `%USERPROFILE%\.cache\huggingface\hub`. Para liberar espacio, borra la carpeta
+  - Con Docker: en el volumen `auto-minuta_whisper_models`.
+  - Sin Docker, `window`: `%USERPROFILE%\.cache\huggingface\hub`. Para liberar espacio, borra la carpeta
     `models--Systran--faster-whisper-*` correspondiente.
   - `alignatt`: además usa el modelo original de OpenAI, en `%USERPROFILE%\.cache\whisper`.
 
@@ -189,6 +225,19 @@ Desde `backend/`:
 ```
 
 ## Desarrollo
+
+Con Docker, los comandos del backend corren dentro del contenedor:
+
+```powershell
+docker compose exec backend pytest
+docker compose exec backend ruff check src tests scripts alembic
+docker compose exec backend alembic revision --autogenerate -m "add summary table"
+```
+
+Las migraciones generadas así aparecen en `backend/alembic/versions`, porque esa carpeta está montada.
+Dentro del contenedor se omiten los tests de la captura local (solo corren en Windows).
+
+Sin Docker:
 
 ```powershell
 # Backend
@@ -220,10 +269,11 @@ descripción en español. Ver [docs/PLAN.md §12](docs/PLAN.md#12-convención-de
 | `429 Too Many Requests` al descargar el modelo | Hugging Face limita las descargas anónimas. Espera unos minutos y reintenta |
 | El texto llega cada vez más atrasado | La CPU no alcanza con el modelo o el mecanismo elegido. Usa `TRANSCRIPTION_MECHANISM=window` y `WHISPER_MODEL=base` (o `tiny`) |
 | No se transcribe lo que suena en el PC | La llamada suena por otro dispositivo: configura `AUDIO_OUTPUT_DEVICE` |
-| El backend no arranca: `ConnectionRefusedError` | PostgreSQL está apagado. Abre Docker Desktop y ejecuta `docker compose up -d` |
+| El backend no arranca: `ConnectionRefusedError` | PostgreSQL está apagado. Abre Docker Desktop y ejecuta `docker compose up -d db` |
 | El backend no arranca: `relation "..." does not exist` | Faltan migraciones: `.venv\Scripts\alembic upgrade head` |
-| El backend no arranca: error en `JWT_SECRET` | Falta `AUTH_JWT_SECRET`, o es muy corta, en `backend/.env` (ver [Instalación](#backend)) |
-| "No se pudo conectar con el servidor" | El backend no está corriendo, sigue cargando el modelo o abriste `localhost` en vez de `127.0.0.1` |
+| El backend no arranca: error en `JWT_SECRET` | Falta `AUTH_JWT_SECRET`, o es muy corta, en `backend/.env` (ver [Con Docker](#con-docker-recomendado)) |
+| "No se pudo conectar con el servidor" | El backend no está corriendo, sigue cargando el modelo o abriste `localhost` en vez de `127.0.0.1`. Con Docker, revisa `docker compose logs backend` |
+| Con Docker, una variable de `backend/.env` toma un valor raro | `docker compose` lee como valor el comentario de una variable vacía (`CLAVE=   # comentario`). Deja el comentario en su propia línea |
 
 ## Privacidad y consentimiento
 
