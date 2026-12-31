@@ -309,7 +309,7 @@ LocalAudioSource                     TranscriptionPipeline (hilo dedicado)      
 ENVIRONMENT=local                 # local | staging | production
 HOST=127.0.0.1                    # NUNCA 0.0.0.0 en local: expondría el micrófono a la red
 PORT=8000
-CORS_ORIGINS=["http://127.0.0.1:5173"]   # mismo host que la API, para que viaje la cookie
+CORS_ORIGINS=["http://127.0.0.1:5173","http://localhost:5173"]   # solo el front, nunca "*"
 
 # --- Base de datos ---
 DATABASE_URL=postgresql+asyncpg://auto_minuta:auto_minuta@127.0.0.1:5432/auto_minuta
@@ -335,7 +335,7 @@ TRANSCRIPTION_CHUNK_SECONDS=5
 
 `frontend/.env.example`:
 ```ini
-VITE_API_URL=http://127.0.0.1:8000/api/v1   # solo valores públicos: todo lo VITE_ queda visible en el navegador
+# VITE_API_URL=http://127.0.0.1:8000/api/v1   # opcional: por defecto, el mismo host de la página. Solo valores públicos: todo lo VITE_ queda visible en el navegador
 ```
 
 Validación al arrancar: si `ENVIRONMENT=production` y `AUDIO_CAPTURE_MODE=local`, el backend
