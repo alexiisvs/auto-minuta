@@ -8,7 +8,7 @@ export const RegisterRoute = () => (
     <RegisterForm />
     <p className="text-sm text-slate-600">
       ¿Ya tienes cuenta?{' '}
-      <Link to="/login" className="font-medium text-slate-900 underline">
+      <Link to="/login" className="font-medium text-indigo-700 hover:text-indigo-900">
         Inicia sesión
       </Link>
     </p>

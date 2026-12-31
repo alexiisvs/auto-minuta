@@ -116,8 +116,8 @@ npm run dev
 
 ## Uso
 
-Abre <http://127.0.0.1:5173> en Chrome, crea una cuenta y presiona **Grabar**. Usa siempre
-`127.0.0.1` y no `localhost`: son sitios distintos para el navegador y no enviaría la sesión.
+Abre <http://127.0.0.1:5173> en Chrome, crea una cuenta y presiona **Grabar**. También
+sirve <http://localhost:5173>, pero la sesión es aparte: hay que iniciarla en cada dirección.
 
 - El backend tarda unos segundos en arrancar porque carga el modelo de Whisper. Al arrancar, el
   log indica el dispositivo (`cpu` o `cuda`) y el mecanismo de transcripción.
@@ -272,7 +272,7 @@ descripción en español. Ver [docs/PLAN.md §12](docs/PLAN.md#12-convención-de
 | El backend no arranca: `ConnectionRefusedError` | PostgreSQL está apagado. Abre Docker Desktop y ejecuta `docker compose up -d db` |
 | El backend no arranca: `relation "..." does not exist` | Faltan migraciones: `.venv\Scripts\alembic upgrade head` |
 | El backend no arranca: error en `JWT_SECRET` | Falta `AUTH_JWT_SECRET`, o es muy corta, en `backend/.env` (ver [Con Docker](#con-docker-recomendado)) |
-| "No se pudo conectar con el servidor" | El backend no está corriendo, sigue cargando el modelo o abriste `localhost` en vez de `127.0.0.1`. Con Docker, revisa `docker compose logs backend` |
+| "No se pudo conectar con el servidor" | El backend no está corriendo o sigue cargando el modelo. Con Docker, revisa `docker compose logs backend` |
 | Con Docker, una variable de `backend/.env` toma un valor raro | `docker compose` lee como valor el comentario de una variable vacía (`CLAVE=   # comentario`). Deja el comentario en su propia línea |
 
 ## Privacidad y consentimiento

@@ -4,8 +4,8 @@ import { cn } from '@/utils/cn'
 
 const variants = {
   primary: 'bg-red-600 text-white hover:bg-red-700 focus-visible:outline-red-600',
-  secondary: 'bg-white text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50 focus-visible:outline-slate-500',
-  dark: 'bg-slate-900 text-white hover:bg-slate-700 focus-visible:outline-slate-900',
+  secondary: 'bg-white text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-50 focus-visible:outline-indigo-600',
+  accent: 'bg-indigo-600 text-white hover:bg-indigo-700 focus-visible:outline-indigo-600',
 } as const
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {

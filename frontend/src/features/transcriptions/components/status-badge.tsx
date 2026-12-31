@@ -12,10 +12,7 @@ const styles = {
 export const StatusBadge = ({ status }: { status: TranscriptionStatus | null }) => {
   const style = styles[status ?? 'idle']
   return (
-    <span
-      className={cn('inline-flex items-center gap-2 rounded-full px-3 py-1 text-sm font-medium', style.badge)}
-      role="status"
-    >
+    <span className={cn('inline-flex items-center gap-2 rounded-full px-3 py-1 text-sm font-medium', style.badge)}>
       <span className={cn('size-2.5 rounded-full', style.dot)} aria-hidden />
       {style.label}
     </span>

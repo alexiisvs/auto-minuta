@@ -53,7 +53,7 @@ export const CredentialsForm = ({
         maxLength={128}
         hint={isNewUser ? 'Mínimo 8 caracteres. Guárdala bien: aún no se puede recuperar.' : undefined}
       />
-      <Button type="submit" variant="dark" isLoading={isPending}>
+      <Button type="submit" variant="accent" isLoading={isPending}>
         {submitLabel}
       </Button>
     </form>
