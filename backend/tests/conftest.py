@@ -17,12 +17,15 @@ from src.auth.models import AppUser
 from src.config import settings
 from src.database import get_db
 from src.main import app
+from src.summaries.dependencies import get_summary_service
+from src.summaries.service import SummaryService
+from src.summaries.storage import SummaryStore
 from src.transcriptions.dependencies import get_transcription_service
 from src.transcriptions.pipelines.window import WindowConfig, WindowPipeline
 from src.transcriptions.service import TranscriptionService
 from src.transcriptions.storage import TranscriptionStore
 from src.whisper.dependencies import get_transcriber
-from tests.fakes import FakeAudioSource, FakeTranscriber, detect_loud_audio
+from tests.fakes import FakeAudioSource, FakeLLM, FakeTranscriber, detect_loud_audio
 
 ALLOWED_ORIGIN = "http://127.0.0.1:5173"
 CREDENTIALS = {"username": "ana", "password": "contraseña-segura"}
@@ -83,10 +86,25 @@ def service(session_factory: async_sessionmaker[AsyncSession]) -> TranscriptionS
 
 
 @pytest.fixture
+def llm() -> FakeLLM:
+    return FakeLLM()
+
+
+@pytest.fixture
+async def summary_service(
+    session_factory: async_sessionmaker[AsyncSession], llm: FakeLLM
+) -> AsyncIterator[SummaryService]:
+    service = SummaryService(store=SummaryStore(session_factory), llm=llm)
+    yield service
+    await service.shutdown()
+
+
+@pytest.fixture
 def _override_dependencies(
     transcriber: FakeTranscriber,
     audio_source: FakeAudioSource,
     service: TranscriptionService,
+    summary_service: SummaryService,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> Iterator[None]:
     async def get_test_db() -> AsyncIterator[AsyncSession]:
@@ -98,6 +116,7 @@ def _override_dependencies(
     app.dependency_overrides[get_transcriber] = lambda: transcriber
     app.dependency_overrides[get_audio_source] = lambda: audio_source
     app.dependency_overrides[get_transcription_service] = lambda: service
+    app.dependency_overrides[get_summary_service] = lambda: summary_service
     yield
     app.dependency_overrides.clear()
 
