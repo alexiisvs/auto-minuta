@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
 import { Alert } from '@/components/ui/alert'
@@ -20,7 +21,8 @@ import { TranscriptPanel } from './transcript-panel'
 type Current = { id: string; title: string; status: TranscriptionStatus }
 
 export const TranscriptionRecorder = () => {
-  const [selected, setSelected] = useState<Current | null>(null)
+  const queryClient = useQueryClient()
+  const [current, setCurrent] = useState<Current | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
   const config = useAppConfig()
@@ -28,14 +30,15 @@ export const TranscriptionRecorder = () => {
 
   // Si se recarga la página durante una grabación, se retoma la que sigue activa.
   const resumable = history.data?.find((t) => t.status !== 'stopped')
-  const current: Current | null =
-    selected ?? (resumable ? { id: resumable.id, title: resumable.title, status: resumable.status } : null)
+  if (!current && resumable) {
+    setCurrent({ id: resumable.id, title: resumable.title, status: resumable.status })
+  }
   const stream = useTranscriptStream(current?.id ?? null)
 
   const mutationConfig = {
     onSuccess: (transcription: Transcription) => {
       setActionError(null)
-      setSelected({ id: transcription.id, title: transcription.title, status: transcription.status })
+      setCurrent({ id: transcription.id, title: transcription.title, status: transcription.status })
     },
     onError: (error: Error) => setActionError(error.message),
   }
@@ -46,6 +49,10 @@ export const TranscriptionRecorder = () => {
 
   // El WebSocket tiene el estado más reciente (p. ej. si la grabación se cortó por un error).
   const status = stream.status ?? current?.status ?? null
+  // El historial y el punto del navbar siguen ese estado, aunque no lo haya cambiado un botón.
+  useEffect(() => {
+    if (stream.status) void queryClient.invalidateQueries({ queryKey: ['transcriptions'] })
+  }, [stream.status, queryClient])
   const pendingAction = create.isPending
     ? 'start'
     : pause.isPending
@@ -113,9 +120,12 @@ export const TranscriptionRecorder = () => {
 
   return (
     <>
+      <h1 className="sr-only">Grabar</h1>
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <StatusBadge status={status} />
+          <span role="status">
+            <StatusBadge status={status} />
+          </span>
           {current && <span className="text-sm text-slate-500">{current.title}</span>}
         </div>
         <div className="flex gap-2">
