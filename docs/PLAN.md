@@ -131,7 +131,23 @@ backend/
 └── pyproject.toml                # configuración de ruff y pytest
 ```
 
-Para más adelante (no se crean ahora): `src/llm/client.py`, `src/summaries/`, `src/chat/`.
+Agregados después de la V1:
+
+```
+src/llm/
+├── client.py                     # LLMClient (protocolo) y OllamaClient
+├── config.py                     # BASE_URL, MODEL, TIMEOUT_SECONDS
+└── exceptions.py                 # LLMError, LLMUnavailable, LLMModelNotFound
+src/summaries/
+├── router.py, service.py, storage.py, models.py, schemas.py, dependencies.py, exceptions.py
+├── constants.py                  # estados y tamaños que caben en el contexto del modelo
+├── prompts.py                    # lo que comparten las instrucciones de todos los pasos
+├── extraction.py                 # dividir, extraer y verificar
+├── planning.py                   # puntuar, elegir y armar el esquema
+└── writing.py                    # redactar y revisar
+```
+
+Para más adelante (no se crea ahora): `src/chat/`.
 
 ### 3.2 Frontend (`bulletproof-react`: por feature, versión liviana)
 
@@ -194,6 +210,8 @@ ya que typescript-eslint aún no soporta TypeScript 7) con `no-restricted-import
 | `POST` | `/transcriptions/{transcription_id}/resume` | `200` · `409` si no está pausada | Reanuda |
 | `POST` | `/transcriptions/{transcription_id}/stop` | `200` · `409` si ya terminó | Procesa el buffer restante, finaliza y guarda |
 | `GET` | `/transcriptions/{transcription_id}/export` | `200` `text/markdown` (adjunto) | Descarga `.md` |
+| `POST` | `/transcriptions/{transcription_id}/summary` | `202` `Summary` · `409` si está grabando, no tiene texto o ya se está generando | Genera el resumen en segundo plano |
+| `GET` | `/transcriptions/{transcription_id}/summary` | `200` `Summary` o `null` | El resumen más reciente y su avance |
 | `WS` | `/transcriptions/{transcription_id}/stream` | mensajes JSON | Texto en vivo |
 
 | `POST` | `/auth/register` | `201` `User` · `409` si el usuario existe | Crea la cuenta e inicia sesión |
@@ -257,8 +275,31 @@ transcription_segment
 Durante la grabación, cada guardado inserta solo los segmentos que la base aún no tiene. Si uno
 falla, el siguiente incluye lo pendiente.
 
-Para los resúmenes se agregará `summary` (`id`, `transcription_id`, `status`, `content`, `model`,
-`created_at`), con varios resúmenes posibles por transcripción.
+```
+summary                            # varios posibles por transcripción; se muestra el último
+  id               UUID
+  transcription_id UUID → transcription
+  status           pending | completed | failed
+  model            str
+  chunks_total     int
+  facts            jsonb           # una lista de hechos por trozo leído: permite retomar
+  content          jsonb | null    # overview, topics, decisions, action_items
+  error            str | null
+  created_at       datetime (UTC)
+```
+
+### Estrategia de los resúmenes
+Se extraen hechos y se redacta desde ellos, en vez de resumir de una vez o hacer un resumen de
+resúmenes. En [FRAME](https://arxiv.org/abs/2509.15901), con reuniones en inglés y un modelo de 4B, esto
+redujo los inventos y las omisiones. Cada paso va en su propia llamada, porque unirlos empeoró el
+resultado. El modo "pensar" queda apagado: no mejora de forma consistente los resúmenes de diálogos.
+
+- **Una sola estrategia para CPU y GPU:** no es en vivo, así que en CPU solo tarda más. Para usar una GPU
+  basta darle acceso al contenedor de Ollama y, si se quiere, cambiar `LLM_MODEL`.
+- **Orden de las instrucciones:** primero el texto que se repite entre llamadas y al final lo que cambia,
+  para que Ollama reutilice lo que ya leyó.
+- **Solo se genera a pedido del usuario.** Usar el LLM propio del usuario se evaluará con la app de
+  dispositivos.
 
 ### Exportación Markdown
 ```markdown
@@ -465,7 +506,7 @@ y el JSON y el `.md` quedan correctos. Los tests pasan.
 5. ~~**Usuarios y login**~~: hecho, con login propio (ver §4). Al migrar a Auth0 o Cognito,
    `get_current_user` valida el JWT de ellos, `app_user` gana `external_id` y se eliminan
    `auth_credential` y el login propio.
-6. **LLM local (Ollama):** dominios `llm/`, `summaries/` y `chat/` (resumen y preguntas sobre la transcripción).
+6. **LLM local (Ollama):** ~~resúmenes~~, hecho (ver §5). Falta `chat/`: preguntas sobre la transcripción.
 7. ~~**Modo `browser`**~~: hecho. `BrowserAudioSource` + hook `use-browser-audio.ts` (`getDisplayMedia` +
    `getUserMedia`, AudioWorklet → PCM int16 16 kHz → WebSocket `/transcriptions/{id}/audio`).
 8. **Electron:** usa el modo `browser` con captura loopback sin diálogo.
