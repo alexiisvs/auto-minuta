@@ -12,6 +12,7 @@ RULES = """\
 - "action_items": solo tareas que alguien debe hacer. "owner" es el responsable y "due" el plazo, \
 únicamente si los hechos lo dicen; si no, null. Lista vacía si no hubo.
 - Si un hecho posterior cambia o contradice a uno anterior, vale el posterior.
+- No unas hechos con causas o consecuencias ("debido a", "por eso") que los hechos no digan.
 - No menciones los números de los hechos.
 - Escribe en español, claro y directo."""
 

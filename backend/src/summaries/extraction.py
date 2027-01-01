@@ -19,6 +19,7 @@ propuestas y conclusiones.
 - "context": en pocas palabras, el tema o motivo por el que se dijo.
 - Conserva nombres, cifras y fechas tal como aparecen.
 - Si algo se propuso pero no se decidió, dilo así.
+- Incluye todas las tareas, aunque no se diga quién las hará.
 - Ignora saludos, muletillas, pruebas de audio y frases que no se entienden.
 - No repitas hechos. Si no hay ninguno, devuelve la lista vacía."""
 
