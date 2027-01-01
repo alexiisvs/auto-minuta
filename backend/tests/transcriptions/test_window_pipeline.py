@@ -31,14 +31,35 @@ class RecordedAudioSource:
         return self._blocks.pop(0) if self._blocks else None
 
 
+class PhraseTranscriber(FakeTranscriber):
+    """Devuelve una frase por cada tramo (inicio, fin) que alcance a caber en el bloque."""
+
+    def __init__(self, *phrases: tuple[float, float]) -> None:
+        super().__init__()
+        self._phrases = phrases
+
+    def transcribe(self, audio: np.ndarray) -> list[WhisperSegment]:
+        [block] = super().transcribe(audio)
+        return [
+            WhisperSegment(start, min(end, block.end_seconds), f"frase {start}")
+            for start, end in self._phrases
+            if start < block.end_seconds
+        ]
+
+
 class Recorder:
     """Ejecuta el pipeline bloque a bloque, sin hilos, y guarda lo que publica."""
 
-    def __init__(self, *parts: np.ndarray, window: WindowConfig = WINDOW) -> None:
+    def __init__(
+        self,
+        *parts: np.ndarray,
+        window: WindowConfig = WINDOW,
+        transcriber: FakeTranscriber | None = None,
+    ) -> None:
         self.segments: list[WhisperSegment] = []
         self.partials: list[str] = []
         self.processed_seconds = 0.0
-        self.transcriber = FakeTranscriber()
+        self.transcriber = transcriber or FakeTranscriber()
         self.source = RecordedAudioSource(*parts)
         self.pipeline = WindowPipeline(
             source=self.source,
@@ -106,6 +127,30 @@ def test_closing_a_window_keeps_exactly_the_text_on_screen() -> None:
     assert recorder.segments[0].text in recorder.partials
     assert recorder.transcriber.calls == len(recorder.partials)
     assert recorder.segments[0].end_seconds <= 15
+
+
+def test_full_window_leaves_the_last_phrase_for_the_next_one() -> None:
+    # La ventana se llena en medio de la segunda frase: se guarda solo la primera.
+    recorder = Recorder(voice(15.5), transcriber=PhraseTranscriber((0, 9), (9, 20))).play()
+
+    assert [segment.text for segment in recorder.segments] == ["frase 0"]
+    assert recorder.processed_seconds == 9  # el audio de la segunda no se descarta
+    assert "frase 9" in recorder.partials  # y su texto sigue en pantalla
+
+
+def test_full_window_keeps_the_audio_left_without_text() -> None:
+    # Una sola frase que termina antes que la ventana: lo que sigue puede ser otra, cortada.
+    recorder = Recorder(voice(15.5), transcriber=PhraseTranscriber((0, 12))).play()
+
+    assert len(recorder.segments) == 1
+    assert recorder.processed_seconds == 12
+
+
+def test_full_window_always_moves_forward() -> None:
+    # Casi sin texto: si avanzara solo 1 s por pasada, el atraso crecería sin parar.
+    recorder = Recorder(voice(15.5), transcriber=PhraseTranscriber((0, 1))).play()
+
+    assert recorder.processed_seconds == 7.5
 
 
 def test_times_continue_across_windows_without_losing_audio() -> None:
