@@ -1,13 +1,10 @@
 import asyncio
-import re
 import time
 
 import numpy as np
 from pydantic import BaseModel
 
-from src.summaries.extraction import ExtractedFact, ExtractedFacts, Verdict, Verdicts
-from src.summaries.planning import FactScore, FactScores, Outline, Section
-from src.summaries.schemas import SummaryContent, Topic
+from src.summaries.schemas import Notes, SummaryContent, Topic
 from src.whisper.client import WhisperSegment, WhisperWord
 
 
@@ -139,21 +136,11 @@ class FakeLLM:
         if isinstance(answer, Exception):
             del self.answers[schema]
             raise answer
-        return answer or self._default(schema, prompt)
+        return answer or self._default(schema)
 
-    def _default(self, schema: type[BaseModel], prompt: str) -> BaseModel:
-        if schema is ExtractedFacts:
-            number = self.steps.count("ExtractedFacts")
-            return ExtractedFacts(
-                facts=[ExtractedFact(line=1, text=f"hecho {number}", context="tema")]
-            )
-        ids = [int(number) for number in re.findall(r"^\[(\d+)\] \(", prompt, re.MULTILINE)]
-        if schema is Verdicts:
-            return Verdicts(verdicts=[Verdict(id=i, supported=True) for i in ids])
-        if schema is FactScores:
-            return FactScores(scores=[FactScore(id=i, importance=8) for i in ids])
-        if schema is Outline:
-            return Outline(sections=[Section(title="Tema", facts=ids)])
+    def _default(self, schema: type[BaseModel]) -> BaseModel:
+        if schema is Notes:
+            return Notes(notes=[f"nota {self.steps.count('Notes')}"])
         return SummaryContent(
             overview="Resumen de prueba.",
             topics=[Topic(title="Tema", detail="Detalle")],
