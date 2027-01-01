@@ -67,6 +67,23 @@
           }
         ]
       }
+    },
+    {
+      "files": ["src/features/summaries/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              { "regex": "^@/app/", "message": "Las features no pueden importar de app." },
+              {
+                "regex": "^@/features/(auth|transcriptions|chat)/",
+                "message": "No se permiten imports entre features."
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

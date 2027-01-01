@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from src.auth import models as auth_models  # noqa: F401
 from src.config import settings
 from src.models import Base
+from src.summaries import models as summary_models  # noqa: F401
 from src.transcriptions import models as transcription_models  # noqa: F401
 
 config = context.config

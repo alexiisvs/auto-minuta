@@ -14,6 +14,10 @@ from src.config import settings
 from src.constants import Environment
 from src.database import SessionFactory, engine
 from src.exceptions import register_exception_handlers
+from src.llm.client import OllamaClient
+from src.llm.config import llm_settings
+from src.summaries.service import SummaryService
+from src.summaries.storage import SummaryStore
 from src.transcriptions.config import transcription_settings
 from src.transcriptions.constants import TranscriptionMechanism
 from src.transcriptions.pipelines import PipelineFactory, resolve_mechanism
@@ -80,9 +84,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await service.recover_interrupted()
     app.state.transcription_service = service
 
+    llm = OllamaClient(llm_settings)
+    summary_service = SummaryService(store=SummaryStore(SessionFactory), llm=llm)
+    await summary_service.recover_interrupted()
+    app.state.summary_service = summary_service
+
     yield
 
     await service.shutdown()  # si se apaga el servidor grabando, se guarda lo transcrito
+    await summary_service.shutdown()
+    await llm.close()
     await engine.dispose()
 
 

@@ -50,6 +50,12 @@ export const ArrowLeftIcon = () => (
   </Icon>
 )
 
+export const SparklesIcon = () => (
+  <Icon>
+    <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z" />
+  </Icon>
+)
+
 export const DownloadIcon = () => (
   <Icon>
     <path d="M12 15V3M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5" />

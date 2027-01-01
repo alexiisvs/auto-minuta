@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Navigate } from 'react-router'
 
 import { Alert } from '@/components/ui/alert'
@@ -9,7 +10,13 @@ import { formatTimestamp } from '../utils/format-timestamp'
 
 import { DownloadButton } from './download-button'
 
-export const TranscriptionDetail = ({ transcriptionId }: { transcriptionId: string }) => {
+type TranscriptionDetailProps = {
+  transcriptionId: string
+  /** Resumen, que es de otra feature. Solo se muestra si hay texto que resumir. */
+  renderSummary: (transcriptionId: string) => ReactNode
+}
+
+export const TranscriptionDetail = ({ transcriptionId, renderSummary }: TranscriptionDetailProps) => {
   const { data: transcription, error } = useTranscription(transcriptionId)
 
   if (!transcription) {
@@ -29,6 +36,7 @@ export const TranscriptionDetail = ({ transcriptionId }: { transcriptionId: stri
         </div>
         <DownloadButton transcriptionId={transcription.id} />
       </div>
+      {transcription.segments.length > 0 && renderSummary(transcription.id)}
       <section
         aria-label="Transcripción"
         className="min-h-64 flex-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
