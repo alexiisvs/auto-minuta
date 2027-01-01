@@ -5,11 +5,10 @@ from src.exceptions import AppError
 from src.llm.client import LLMClient
 from src.summaries.constants import SummaryStatus
 from src.summaries.exceptions import EmptyTranscription, SummaryInProgress
-from src.summaries.extraction import Chunk, extract_facts, split_transcription
-from src.summaries.planning import build_outline, select_facts
-from src.summaries.schemas import Fact, Summary, SummaryContent
+from src.summaries.schemas import Summary, SummaryContent
+from src.summaries.splitting import split_transcription
 from src.summaries.storage import SummaryStore
-from src.summaries.writing import review_summary, write_summary
+from src.summaries.writing import summarize_notes, summarize_text, take_notes
 from src.transcriptions.constants import TranscriptionStatus
 from src.transcriptions.exceptions import InvalidTranscriptionState
 from src.transcriptions.schemas import Transcription
@@ -65,21 +64,17 @@ class SummaryService:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    def _can_resume(self, summary: Summary, chunks: list[Chunk]) -> bool:
+    def _can_resume(self, summary: Summary, chunks: list[str]) -> bool:
         return (
             summary.status == SummaryStatus.FAILED
             and summary.model == self._llm.model_name
             and summary.chunks_total == len(chunks)
         )
 
-    async def _generate(self, summary: Summary, chunks: list[Chunk]) -> None:
+    async def _generate(self, summary: Summary, chunks: list[str]) -> None:
         try:
             async with self._generation_lock:
-                facts = list(summary.facts)
-                for chunk in chunks[len(facts) :]:
-                    facts.append(await extract_facts(self._llm, chunk))
-                    await self._store.save_facts(summary.id, facts)
-                content = await self._write([fact for chunk in facts for fact in chunk])
+                content = await self._write(summary, chunks)
                 await self._store.complete(summary.id, content)
             logger.info("Resumen generado: %s", summary.id)
         except AppError as exc:
@@ -89,15 +84,11 @@ class SummaryService:
             logger.exception("Falló el resumen %s", summary.id)
             await self._store.fail(summary.id, "No se pudo generar el resumen.")
 
-    async def _write(self, facts: list[Fact]) -> SummaryContent:
-        if not facts:
-            return SummaryContent(
-                overview="No se encontraron temas, decisiones ni tareas en esta grabación.",
-                topics=[],
-                decisions=[],
-                action_items=[],
-            )
-        selected = await select_facts(self._llm, facts)
-        outline = await build_outline(self._llm, selected)
-        draft = await write_summary(self._llm, selected, outline)
-        return await review_summary(self._llm, selected, draft)
+    async def _write(self, summary: Summary, chunks: list[str]) -> SummaryContent:
+        if len(chunks) == 1:
+            return await summarize_text(self._llm, chunks[0])
+        notes = list(summary.notes)
+        for index in range(len(notes), len(chunks)):
+            notes.append(await take_notes(self._llm, chunks, index))
+            await self._store.save_notes(summary.id, notes)
+        return await summarize_notes(self._llm, notes)

@@ -1,21 +1,17 @@
 from datetime import datetime
+from typing import Annotated
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 from src.models import CustomModel
-from src.summaries.constants import SummaryStatus
+from src.summaries.constants import MAX_NOTES, NOTE_CHARS, SummaryStatus
+
+# El modelo responde con estas mismas estructuras. Los límites evitan que se repita sin parar.
 
 
-class Fact(BaseModel):
-    """Un hecho de la reunión, con el segundo de la grabación en que se dijo."""
-
-    start_seconds: float
-    text: str
-    context: str
-
-
-# El modelo responde con esta misma estructura. Los límites evitan que se repita sin parar.
+class Notes(BaseModel):
+    notes: list[Annotated[str, Field(max_length=NOTE_CHARS)]] = Field(max_length=MAX_NOTES)
 
 
 class Topic(BaseModel):
@@ -49,4 +45,4 @@ class SummaryResponse(CustomModel):
 
 class Summary(SummaryResponse):
     transcription_id: UUID
-    facts: list[list[Fact]]  # una lista por trozo leído
+    notes: list[list[str]]  # una lista por trozo leído
