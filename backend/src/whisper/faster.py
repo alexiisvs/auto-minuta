@@ -2,16 +2,22 @@
 
 import logging
 import os
+import time
 
 import numpy as np
 from faster_whisper import WhisperModel
 
-from src.whisper.client import WhisperSegment, clean_text, resolve_device
+from src.whisper.client import SAMPLE_RATE, WhisperSegment, clean_text, resolve_device
 from src.whisper.config import WhisperConfig
 
 logger = logging.getLogger(__name__)
 
 LOW_CONFIDENCE_LOGPROB = -1.0  # el mismo umbral que usa Whisper
+
+# Si el texto sale repetido o dudoso, Whisper lo rehace con otra temperatura. Por defecto lo
+# intenta hasta 5 veces más, con 5 candidatos cada una, y el texto en vivo se atrasa: aquí, una.
+TEMPERATURES = (0.0, 0.4)
+RETRY_CANDIDATES = 1
 
 
 class FasterWhisperClient:
@@ -48,15 +54,20 @@ class FasterWhisperClient:
 
     def transcribe(self, audio: np.ndarray) -> list[WhisperSegment]:
         """Transcribe audio PCM float32 mono a 16 kHz. Los tiempos son relativos al bloque."""
+        started_at = time.perf_counter()
         segments, _ = self._model.transcribe(
             audio.astype(np.float32, copy=False),
             language=self.language,
             beam_size=self.beam_size,
             vad_filter=True,
             condition_on_previous_text=False,
+            temperature=TEMPERATURES,
+            best_of=RETRY_CANDIDATES,
         )
         result: list[WhisperSegment] = []
+        retried = False
         for segment in segments:  # es un generador: la transcripción ocurre al iterar
+            retried = retried or segment.temperature > 0
             text = clean_text(segment.text)
             # Con música de fondo no_speech_prob sube aunque el texto sea correcto: solo se
             # descarta si además Whisper desconfía de lo que escribió.
@@ -67,4 +78,10 @@ class FasterWhisperClient:
             if not text or is_noise:
                 continue
             result.append(WhisperSegment(segment.start, segment.end, text))
+        if retried:
+            logger.info(
+                "Whisper rehízo un texto dudoso: %.1f s de audio en %.1f s",
+                len(audio) / SAMPLE_RATE,
+                time.perf_counter() - started_at,
+            )
         return result

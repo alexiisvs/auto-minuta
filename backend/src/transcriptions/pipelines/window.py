@@ -31,8 +31,10 @@ class WindowPipeline(TranscriptionPipeline):
     """Acumula audio en una ventana que crece y la vuelve a transcribir.
 
     - Cada `step_seconds` se transcribe la ventana completa y se actualiza el texto en vivo.
-    - La ventana se cierra en una pausa (o al llegar a `max_seconds`): su texto se guarda tal
-      como estaba en pantalla y se empieza una ventana nueva.
+    - La ventana se cierra en una pausa: su texto se guarda tal como estaba en pantalla y se
+      empieza una ventana nueva.
+    - Si llega a `max_seconds` sin pausas, se cierra antes de la última frase, que puede estar
+      cortada: su audio pasa a la ventana siguiente y se vuelve a transcribir completa.
     - El contexto lo da el audio de la ventana. No se le pasa a Whisper el texto anterior: al
       medirlo, hacía que se saltara frases completas.
     - Los tramos sin voz se descartan sin pasar por Whisper, que en silencio inventa texto.
@@ -94,7 +96,7 @@ class WindowPipeline(TranscriptionPipeline):
             self._close(len(self._audio))
 
     def _close_full_windows(self) -> None:
-        """Si nadie hace una pausa, la ventana se cierra donde terminó la última pasada."""
+        """Si nadie hace una pausa, la ventana se cierra al llegar a su tamaño máximo."""
         while len(self._audio) > self._max_frames:
             if self._pass_frames < self._max_frames // 2:  # Whisper viene atrasado
                 if not self._detect_speech(
@@ -103,7 +105,23 @@ class WindowPipeline(TranscriptionPipeline):
                     self._close(self._max_frames)
                     continue
                 self._transcribe_window(self._max_frames)
+            self._close_mid_speech()
+
+    def _close_mid_speech(self) -> None:
+        """Cierra sin descartar voz: lo que quedó a medias pasa a la ventana siguiente."""
+        if not self._pass_segments:
             self._close(self._pass_frames)
+            return
+        # Se avanza al menos media ventana: con menos, Whisper no alcanzaría a ponerse al día.
+        min_frames = self._max_frames // 2
+        *complete, last = self._pass_segments
+        if complete and (cut := int(complete[-1].end_seconds * SAMPLE_RATE)) >= min_frames:
+            self._pass_segments = complete
+            self._close(min(cut, self._pass_frames))
+            self._on_partial(last.text)  # sigue en pantalla hasta la próxima pasada
+        else:
+            text_end = int(last.end_seconds * SAMPLE_RATE)
+            self._close(min(max(text_end, min_frames), self._pass_frames))
 
     def _transcribe_window(self, frames: int) -> None:
         self._pass_segments = self._transcriber.transcribe(self._audio[:frames])
