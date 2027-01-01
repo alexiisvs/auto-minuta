@@ -141,10 +141,9 @@ src/llm/
 src/summaries/
 ├── router.py, service.py, storage.py, models.py, schemas.py, dependencies.py, exceptions.py
 ├── constants.py                  # estados y tamaños que caben en el contexto del modelo
-├── prompts.py                    # lo que comparten las instrucciones de todos los pasos
-├── extraction.py                 # dividir, extraer y verificar
-├── planning.py                   # puntuar, elegir y armar el esquema
-└── writing.py                    # redactar y revisar
+├── prompts.py                    # instrucciones para el modelo
+├── splitting.py                  # dividir la transcripción en trozos
+└── writing.py                    # tomar notas de un trozo y redactar el resumen
 ```
 
 Para más adelante (no se crea ahora): `src/chat/`.
@@ -282,22 +281,22 @@ summary                            # varios posibles por transcripción; se mues
   status           pending | completed | failed
   model            str
   chunks_total     int
-  facts            jsonb           # una lista de hechos por trozo leído: permite retomar
+  notes            jsonb           # una lista de notas por trozo leído: permite retomar
   content          jsonb | null    # overview, topics, decisions, action_items
   error            str | null
   created_at       datetime (UTC)
 ```
 
 ### Estrategia de los resúmenes
-Se extraen hechos y se redacta desde ellos, en vez de resumir de una vez o hacer un resumen de
-resúmenes. En [FRAME](https://arxiv.org/abs/2509.15901), con reuniones en inglés y un modelo de 4B, esto
-redujo los inventos y las omisiones. Cada paso va en su propia llamada, porque unirlos empeoró el
-resultado. El modo "pensar" queda apagado: no mejora de forma consistente los resúmenes de diálogos.
+Si la transcripción cabe en el contexto (unos 13 minutos), una sola llamada la resume. Si no, se toman
+notas de cada trozo y una última llamada redacta desde ellas. El modo "pensar" queda apagado.
 
+- **Por qué no en más pasos:** la primera versión extraía hechos, los verificaba, los puntuaba, armaba
+  un esquema, redactaba y revisaba, según [FRAME](https://arxiv.org/abs/2509.15901). Eran al menos 6
+  llamadas: 25 segundos de audio tardaron 12 minutos en CPU, y un audio sin decisiones ni datos quedaba
+  sin resumen. Sigue en el historial de git; falta comparar ambas en reuniones largas.
 - **Una sola estrategia para CPU y GPU:** no es en vivo, así que en CPU solo tarda más. Para usar una GPU
   basta darle acceso al contenedor de Ollama y, si se quiere, cambiar `LLM_MODEL`.
-- **Orden de las instrucciones:** primero el texto que se repite entre llamadas y al final lo que cambia,
-  para que Ollama reutilice lo que ya leyó.
 - **Solo se genera a pedido del usuario.** Usar el LLM propio del usuario se evaluará con la app de
   dispositivos.
 

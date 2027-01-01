@@ -30,7 +30,7 @@ services:
       WHISPER_COMPUTE_TYPE: auto
       TRANSCRIPTION_MECHANISM: window
       LLM_BASE_URL: http://ollama:11434
-      LLM_MODEL: ${LLM_MODEL:-qwen3.5:4b} # el mismo que descarga ollama-pull
+      LLM_MODEL: ${LLM_MODEL:-qwen3.5:2b} # el mismo que descarga ollama-pull
       TZ: ${TZ:-America/Santiago} # hora de los títulos y del .md; sin esto sería UTC
       WATCHFILES_FORCE_POLLING: "true" # la carpeta montada no avisa de los cambios
     # Sin recarga por defecto: reiniciar el backend finaliza la grabación en curso.
@@ -79,7 +79,7 @@ services:
     environment:
       OLLAMA_HOST: http://ollama:11434
     entrypoint: ["ollama", "pull"]
-    command: ["${LLM_MODEL:-qwen3.5:4b}"]
+    command: ["${LLM_MODEL:-qwen3.5:2b}"]
     restart: on-failure
     depends_on:
       ollama:

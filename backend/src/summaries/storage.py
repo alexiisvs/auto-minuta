@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.summaries import models
 from src.summaries.constants import SummaryStatus
-from src.summaries.schemas import Fact, Summary, SummaryContent
+from src.summaries.schemas import Summary, SummaryContent
 
 
 class SummaryStore:
@@ -20,7 +20,7 @@ class SummaryStore:
             status=SummaryStatus.PENDING,
             model=model,
             chunks_total=chunks_total,
-            facts=[],
+            notes=[],
         )
         async with self._session_factory.begin() as db:
             db.add(row)
@@ -42,9 +42,8 @@ class SummaryStore:
     async def reopen(self, summary_id: UUID) -> None:
         await self._update(summary_id, status=SummaryStatus.PENDING, error=None)
 
-    async def save_facts(self, summary_id: UUID, facts: list[list[Fact]]) -> None:
-        rows = [[fact.model_dump() for fact in chunk] for chunk in facts]
-        await self._update(summary_id, facts=rows)
+    async def save_notes(self, summary_id: UUID, notes: list[list[str]]) -> None:
+        await self._update(summary_id, notes=notes)
 
     async def complete(self, summary_id: UUID, content: SummaryContent) -> None:
         await self._update(summary_id, status=SummaryStatus.COMPLETED, content=content.model_dump())
@@ -73,9 +72,9 @@ def _to_schema(row: models.Summary) -> Summary:
         transcription_id=row.transcription_id,
         status=row.status,
         model=row.model,
-        chunks_done=len(row.facts),
+        chunks_done=len(row.notes),
         chunks_total=row.chunks_total,
-        facts=row.facts,
+        notes=row.notes,
         content=row.content,
         error=row.error,
         created_at=row.created_at,

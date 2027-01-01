@@ -40,7 +40,7 @@ docker compose up --build
 
 Enciende PostgreSQL, Ollama, el backend (<http://127.0.0.1:8000>) y el frontend
 (<http://127.0.0.1:5173>). La primera vez tarda bastante: construye las imágenes y descarga Ollama,
-el modelo de Whisper y el de los resúmenes (~3,4 GB). Se puede grabar antes de que termine este último.
+el modelo de Whisper y el de los resúmenes (~2,7 GB). Se puede grabar antes de que termine este último.
 
 - El backend aplica las migraciones pendientes cada vez que arranca.
 - En Docker el audio siempre lo graba Chrome (`AUDIO_CAPTURE_MODE=browser`, fijado en
@@ -172,22 +172,23 @@ valor por defecto. Con GPU, `alignatt` todavía no está medido.
 Solo se generan al presionar **Generar resumen**, a partir de la transcripción guardada. El modelo
 corre en tu equipo, en segundo plano: puedes salir de la página. Se genera uno a la vez.
 
-1. **Dividir** la transcripción en trozos de unos 13 minutos, sin cortar frases.
-2. **Extraer** los hechos de cada trozo, con el minuto en que se dijeron.
-3. **Verificar** cada hecho contra su trozo y descartar los que no tienen respaldo.
-4. **Puntuar** su importancia y quedarse con los relevantes.
-5. **Armar un esquema** que los agrupa por tema.
-6. **Redactar** el resumen, los temas, las decisiones y las tareas.
-7. **Revisar** el texto final contra los hechos.
+- **Hasta unos 13 minutos:** una sola llamada al modelo, con la transcripción completa.
+- **Más larga:** se divide en trozos de unos 13 minutos, se toman notas de cada uno y una última
+  llamada redacta el resumen a partir de ellas.
+
+El resumen incluye los temas y, si las hubo, las decisiones y las tareas. Sirve para reuniones, clases,
+videos o conversaciones.
 
 Si falla, **Reintentar** sigue desde el último trozo leído. Un modelo chico se equivoca: revisa lo
 importante contra la transcripción.
 
-En CPU tarda varios minutos y compite con Whisper: evita generar un resumen mientras grabas.
+En CPU es lento y compite con Whisper: evita generar un resumen mientras grabas. Medido en un Ryzen 5
+3500U con `qwen3.5:2b`: 30 segundos de audio tardan cerca de 1 minuto y una reunión de 4 minutos, unos 3.
+`qwen3.5:4b` resume mejor, pero tarda más.
 
 Para cambiar de modelo con Docker, define `LLM_MODEL` en un archivo `.env` junto a
 `docker-compose.yml` (no en `backend/.env`) y corre `docker compose up -d`: se descarga solo. Sin Docker, instala
-[Ollama](https://ollama.com), corre `ollama pull qwen3.5:4b` y usa `backend/.env`.
+[Ollama](https://ollama.com), corre `ollama pull qwen3.5:2b` y usa `backend/.env`.
 
 ## Configuración (`backend/.env`)
 
@@ -210,7 +211,7 @@ Para cambiar de modelo con Docker, define `LLM_MODEL` en un archivo `.env` junto
 | `WHISPER_FRAME_THRESHOLD` | `25` | `alignatt`: más alto = espera más antes de escribir cada palabra y se equivoca menos |
 | `WHISPER_AUDIO_MAX_SECONDS` | `30` | `alignatt`: audio que Whisper conserva como contexto (5 a 30) |
 | `LLM_BASE_URL` | `http://127.0.0.1:11434` | Servidor de Ollama. Con Docker se ignora |
-| `LLM_MODEL` | `qwen3.5:4b` | Modelo de los resúmenes. Con Docker se define aparte (ver [Resúmenes](#resúmenes)) |
+| `LLM_MODEL` | `qwen3.5:2b` | Modelo de los resúmenes. Con Docker se define aparte (ver [Resúmenes](#resúmenes)) |
 | `LLM_TIMEOUT_SECONDS` | `1800` | Espera máxima por cada llamada al modelo |
 | `AUDIO_CAPTURE_MODE` | `local` | `local`: el backend graba el audio de este PC (solo Windows). `browser`: lo graba Chrome y lo envía al backend |
 | `AUDIO_CAPTURE_MICROPHONE` | `false` | `true` mezcla también tu micrófono. Usa audífonos para evitar eco |

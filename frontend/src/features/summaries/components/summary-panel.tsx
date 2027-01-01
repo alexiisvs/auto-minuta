@@ -77,7 +77,7 @@ export const SummaryPanel = ({ transcriptionId }: { transcriptionId: string }) =
   if (summary === undefined) return loadError ? <Alert>{loadError.message}</Alert> : null
 
   const error = generate.error?.message ?? (summary?.status === 'failed' ? summary.error : null)
-  const canGenerate = summary === null || summary.status === 'failed'
+  const label = { completed: 'Volver a generar', failed: 'Reintentar' }
 
   return (
     <section
@@ -86,10 +86,14 @@ export const SummaryPanel = ({ transcriptionId }: { transcriptionId: string }) =
     >
       <div className="flex items-center justify-between gap-4">
         <h2 className="font-medium">Resumen</h2>
-        {canGenerate && (
-          <Button variant="accent" isLoading={generate.isPending} onClick={() => generate.mutate()}>
+        {summary?.status !== 'pending' && (
+          <Button
+            variant={summary?.status === 'completed' ? 'secondary' : 'accent'}
+            isLoading={generate.isPending}
+            onClick={() => generate.mutate()}
+          >
             {!generate.isPending && <SparklesIcon />}
-            {summary ? 'Reintentar' : 'Generar resumen'}
+            {summary ? label[summary.status] : 'Generar resumen'}
           </Button>
         )}
       </div>

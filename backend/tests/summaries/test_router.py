@@ -6,8 +6,6 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.llm.exceptions import LLMUnavailable
-from src.summaries.extraction import ExtractedFacts
-from src.summaries.planning import Outline
 from src.summaries.schemas import SummaryContent
 from src.summaries.service import SummaryService
 from src.transcriptions import models
@@ -15,18 +13,10 @@ from src.transcriptions.constants import TranscriptionStatus
 from src.transcriptions.storage import TranscriptionStore
 from tests.conftest import CREDENTIALS
 from tests.fakes import FakeLLM
-from tests.summaries.test_steps import _segments
+from tests.summaries.test_writing import _segments
 from tests.transcriptions.test_storage import _transcription
 
 BASE = "/api/v1/transcriptions"
-ALL_STEPS = [
-    "ExtractedFacts",
-    "Verdicts",
-    "FactScores",
-    "Outline",
-    "SummaryContent",
-    "SummaryContent",
-]
 
 
 async def _create(
@@ -74,15 +64,31 @@ async def test_generates_only_when_asked(
     assert body["model"] == "fake-llm"
     assert body["content"]["overview"] == "Resumen de prueba."
     assert body["content"]["decisions"] == ["Se aprobó"]
-    assert "facts" not in body
-    assert llm.steps == ALL_STEPS
+    assert "notes" not in body
+    assert llm.steps == ["SummaryContent"]  # si cabe entera, basta una llamada
+    [(_, prompt)] = llm.calls
+    assert all(segment.text in prompt for segment in _segments(10))
+
+
+async def test_long_recording_is_summarized_from_its_notes(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession], llm: FakeLLM
+) -> None:
+    url = await _create(client, session_factory, segments=300)
+
+    await client.post(url)
+
+    body = await _wait(client, url)
+    assert body["status"] == "completed"
+    assert body["chunks_done"] == body["chunks_total"] == 3
+    assert llm.steps == ["Notes", "Notes", "Notes", "SummaryContent"]
+    assert "- nota 1\n- nota 2\n- nota 3\n" in llm.calls[-1][1]
 
 
 async def test_retry_continues_where_it_failed(
     client: AsyncClient, session_factory: async_sessionmaker[AsyncSession], llm: FakeLLM
 ) -> None:
     url = await _create(client, session_factory, segments=300)
-    llm.answers[Outline] = LLMUnavailable()
+    llm.answers[SummaryContent] = LLMUnavailable()
     await client.post(url)
     failed = await _wait(client, url)
     assert failed["status"] == "failed"
@@ -96,32 +102,48 @@ async def test_retry_continues_where_it_failed(
     body = await _wait(client, url)
     assert body["status"] == "completed"
     assert body["error"] is None
-    assert llm.steps == ["FactScores", "Outline", "SummaryContent", "SummaryContent"]
+    assert llm.steps == ["SummaryContent"]  # las notas ya estaban guardadas
+
+
+async def test_finished_summary_can_be_generated_again(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    url = await _create(client, session_factory)
+    await client.post(url)
+    first = await _wait(client, url)
+
+    again = await client.post(url)
+
+    assert again.status_code == 202
+    assert again.json()["id"] != first["id"]
+    assert (await _wait(client, url))["id"] == again.json()["id"]
 
 
 async def test_unexpected_error_is_not_exposed(
     client: AsyncClient, session_factory: async_sessionmaker[AsyncSession], llm: FakeLLM
 ) -> None:
     url = await _create(client, session_factory)
-    llm.answers[ExtractedFacts] = RuntimeError("detalle interno")
+    llm.answers[SummaryContent] = RuntimeError("detalle interno")
 
     await client.post(url)
 
     assert (await _wait(client, url))["error"] == "No se pudo generar el resumen."
 
 
-async def test_without_facts_it_does_not_write(
+async def test_recording_without_decisions_or_tasks(
     client: AsyncClient, session_factory: async_sessionmaker[AsyncSession], llm: FakeLLM
 ) -> None:
     url = await _create(client, session_factory)
-    llm.answers[ExtractedFacts] = ExtractedFacts(facts=[])
+    llm.answers[SummaryContent] = SummaryContent(
+        overview="Una reflexión personal.", topics=[], decisions=[], action_items=[]
+    )
 
     await client.post(url)
 
     body = await _wait(client, url)
     assert body["status"] == "completed"
-    assert body["content"]["topics"] == []
-    assert llm.steps == ["ExtractedFacts"]
+    assert body["content"]["overview"] == "Una reflexión personal."
+    assert body["content"]["decisions"] == body["content"]["action_items"] == []
 
 
 async def test_second_request_while_pending_is_rejected(

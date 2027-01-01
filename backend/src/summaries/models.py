@@ -28,8 +28,8 @@ class Summary(Base):
     )
     model: Mapped[str]
     chunks_total: Mapped[int]
-    # Hechos de cada trozo ya leído: un reintento sigue desde ahí en vez de partir de cero.
-    facts: Mapped[list] = mapped_column(JSONB)
+    # Notas de cada trozo ya leído: un reintento sigue desde ahí en vez de partir de cero.
+    notes: Mapped[list] = mapped_column(JSONB)
     content: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     error: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
